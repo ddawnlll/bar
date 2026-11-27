@@ -1516,13 +1516,25 @@ typedef struct {
     bool used;
     char service[128];
     char path[128];
+    char menu_path[128];
     char label[64];
 } tray_item_t;
+
+#define MAX_TMENU 32
+typedef struct {
+    int32_t id;
+    char label[96];
+    bool enabled;
+    bool is_sep;
+    int32_t checked; /* -1 = not toggle, 0 = unchecked, 1 = checked */
+} tmenu_item_t;
 
 static DBusConnection *g_sdbus = NULL;
 static int g_sdbus_fd = -1;
 static tray_item_t g_tray[MAX_TRAY_ITEMS];
 static bool g_tray_dirty = false;
+static tmenu_item_t g_tmenu[MAX_TMENU];
+static int32_t g_tmenu_count = 0;
 
 static dbus_bool_t sdbus_watch_add(DBusWatch *w, void *d) {
     (void)d;
@@ -1548,7 +1560,8 @@ static void sni_get_str_prop(const char *svc, const char *path, const char *prop
     DBusMessageIter it, var;
     if (dbus_message_iter_init(rep, &it) && dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_VARIANT) {
         dbus_message_iter_recurse(&it, &var);
-        if (dbus_message_iter_get_arg_type(&var) == DBUS_TYPE_STRING) {
+        int vt = dbus_message_iter_get_arg_type(&var);
+        if (vt == DBUS_TYPE_STRING || vt == DBUS_TYPE_OBJECT_PATH) {
             const char *s = NULL;
             dbus_message_iter_get_basic(&var, &s);
             if (s && s[0]) snprintf(out, cap, "%s", s);
@@ -1584,6 +1597,7 @@ static void tray_register_item(const char *sender, const char *arg) {
     ti->used = true;
     snprintf(ti->service, sizeof(ti->service), "%s", svc);
     snprintf(ti->path, sizeof(ti->path), "%s", path);
+    sni_get_str_prop(svc, path, "Menu", ti->menu_path, sizeof(ti->menu_path));
 
     char lbl[64] = "";
     sni_get_str_prop(svc, path, "Title", lbl, sizeof(lbl));
@@ -1593,11 +1607,16 @@ static void tray_register_item(const char *sender, const char *arg) {
         const char *slash = strrchr(path, '/');
         snprintf(lbl, sizeof(lbl), "%s", (slash && slash[1]) ? slash + 1 : "Tray");
     }
-    /* Clean trailing digits from ayatana IDs like discord1 */
+    /* Strip common suffixes like _status_icon_1, -tray, trailing digits */
+    char *cut = strstr(lbl, "_status_icon");
+    if (cut && cut > lbl) *cut = '\0';
+    cut = strstr(lbl, "-status-icon");
+    if (cut && cut > lbl) *cut = '\0';
     size_t ll = strlen(lbl);
-    if (ll > 2 && isdigit((unsigned char)lbl[ll - 1]) && isalpha((unsigned char)lbl[ll - 2])) {
-        lbl[ll - 1] = '\0';
+    while (ll > 2 && (isdigit((unsigned char)lbl[ll - 1]) || lbl[ll - 1] == '_' || lbl[ll - 1] == '-')) {
+        lbl[--ll] = '\0';
     }
+    for (size_t k = 0; k < ll; k++) if (lbl[k] == '_' || lbl[k] == '-') lbl[k] = ' ';
     /* Capitalize first letter */
     if (lbl[0] >= 'a' && lbl[0] <= 'z') lbl[0] = (char)(lbl[0] - 32);
     snprintf(ti->label, sizeof(ti->label), "%s", lbl);
@@ -1870,6 +1889,169 @@ void sys_tray_click(int32_t idx, int32_t x, int32_t y, int32_t btn) {
     if (!msg) return;
     dbus_int32_t ix = x, iy = y;
     dbus_message_append_args(msg, DBUS_TYPE_INT32, &ix, DBUS_TYPE_INT32, &iy, DBUS_TYPE_INVALID);
+    dbus_connection_send(g_sdbus, msg, NULL);
+    dbus_connection_flush(g_sdbus);
+    dbus_message_unref(msg);
+}
+
+static void strip_mnemonics(const char *src, char *dst, size_t cap) {
+    size_t o = 0;
+    for (size_t i = 0; src[i] && o + 1 < cap; i++) {
+        if (src[i] == '_') {
+            if (src[i + 1] == '_') { dst[o++] = '_'; i++; }
+            continue;
+        }
+        dst[o++] = src[i];
+    }
+    dst[o] = '\0';
+}
+
+int32_t sys_tray_menu_load(int32_t tray_idx) {
+    g_tmenu_count = 0;
+    tray_item_t *ti = get_nth_tray(tray_idx);
+    if (!g_sdbus || !ti) return 0;
+    if (!ti->menu_path[0]) {
+        sni_get_str_prop(ti->service, ti->path, "Menu", ti->menu_path, sizeof(ti->menu_path));
+    }
+    if (!ti->menu_path[0]) return 0;
+
+    /* Notify app we're about to show the menu so it refreshes visibility */
+    DBusMessage *ab = dbus_message_new_method_call(ti->service, ti->menu_path,
+        "com.canonical.dbusmenu", "AboutToShow");
+    if (ab) {
+        dbus_int32_t root_id = 0;
+        dbus_message_append_args(ab, DBUS_TYPE_INT32, &root_id, DBUS_TYPE_INVALID);
+        DBusError e0; dbus_error_init(&e0);
+        DBusMessage *r0 = dbus_connection_send_with_reply_and_block(g_sdbus, ab, 150, &e0);
+        dbus_message_unref(ab);
+        dbus_error_free(&e0);
+        if (r0) dbus_message_unref(r0);
+    }
+
+    /* Call GetLayout(0, 1, ["label","enabled","visible","type","toggle-state","toggle-type"]) */
+    DBusMessage *msg = dbus_message_new_method_call(ti->service, ti->menu_path,
+        "com.canonical.dbusmenu", "GetLayout");
+    if (!msg) return 0;
+    DBusMessageIter args, parr;
+    dbus_message_iter_init_append(msg, &args);
+    dbus_int32_t parent_id = 0, depth = 1;
+    dbus_message_iter_append_basic(&args, DBUS_TYPE_INT32, &parent_id);
+    dbus_message_iter_append_basic(&args, DBUS_TYPE_INT32, &depth);
+    dbus_message_iter_open_container(&args, DBUS_TYPE_ARRAY, "s", &parr);
+    const char *pnames[] = { "label", "enabled", "visible", "type", "toggle-state", "toggle-type" };
+    for (int i = 0; i < 6; i++) dbus_message_iter_append_basic(&parr, DBUS_TYPE_STRING, &pnames[i]);
+    dbus_message_iter_close_container(&args, &parr);
+
+    DBusError err; dbus_error_init(&err);
+    DBusMessage *rep = dbus_connection_send_with_reply_and_block(g_sdbus, msg, 300, &err);
+    dbus_message_unref(msg);
+    dbus_error_free(&err);
+    if (!rep) return 0;
+
+    /* Reply: u (i a{sv} av) */
+    DBusMessageIter it, root_st, children;
+    if (dbus_message_iter_init(rep, &it) && dbus_message_iter_next(&it) &&
+        dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_STRUCT) {
+        dbus_message_iter_recurse(&it, &root_st);
+        /* skip root id and root props */
+        if (dbus_message_iter_next(&root_st) && dbus_message_iter_next(&root_st) &&
+            dbus_message_iter_get_arg_type(&root_st) == DBUS_TYPE_ARRAY) {
+            dbus_message_iter_recurse(&root_st, &children);
+            while (dbus_message_iter_get_arg_type(&children) == DBUS_TYPE_VARIANT && g_tmenu_count < MAX_TMENU) {
+                DBusMessageIter cvar, cst, props;
+                dbus_message_iter_recurse(&children, &cvar);
+                if (dbus_message_iter_get_arg_type(&cvar) == DBUS_TYPE_STRUCT) {
+                    dbus_message_iter_recurse(&cvar, &cst);
+                    dbus_int32_t cid = 0;
+                    if (dbus_message_iter_get_arg_type(&cst) == DBUS_TYPE_INT32) {
+                        dbus_message_iter_get_basic(&cst, &cid);
+                    }
+                    bool visible = true, enabled = true, is_sep = false;
+                    int32_t checked = -1;
+                    bool has_toggle = false;
+                    char label[96] = "";
+                    if (dbus_message_iter_next(&cst) && dbus_message_iter_get_arg_type(&cst) == DBUS_TYPE_ARRAY) {
+                        dbus_message_iter_recurse(&cst, &props);
+                        while (dbus_message_iter_get_arg_type(&props) == DBUS_TYPE_DICT_ENTRY) {
+                            DBusMessageIter ent, val;
+                            const char *k = NULL;
+                            dbus_message_iter_recurse(&props, &ent);
+                            dbus_message_iter_get_basic(&ent, &k);
+                            if (k && dbus_message_iter_next(&ent) && dbus_message_iter_get_arg_type(&ent) == DBUS_TYPE_VARIANT) {
+                                dbus_message_iter_recurse(&ent, &val);
+                                int vt = dbus_message_iter_get_arg_type(&val);
+                                if (strcmp(k, "visible") == 0 && vt == DBUS_TYPE_BOOLEAN) {
+                                    dbus_bool_t b = TRUE; dbus_message_iter_get_basic(&val, &b);
+                                    visible = (b != 0);
+                                } else if (strcmp(k, "enabled") == 0 && vt == DBUS_TYPE_BOOLEAN) {
+                                    dbus_bool_t b = TRUE; dbus_message_iter_get_basic(&val, &b);
+                                    enabled = (b != 0);
+                                } else if (strcmp(k, "label") == 0 && vt == DBUS_TYPE_STRING) {
+                                    const char *s = NULL; dbus_message_iter_get_basic(&val, &s);
+                                    if (s) strip_mnemonics(s, label, sizeof(label));
+                                } else if (strcmp(k, "type") == 0 && vt == DBUS_TYPE_STRING) {
+                                    const char *s = NULL; dbus_message_iter_get_basic(&val, &s);
+                                    if (s && strcmp(s, "separator") == 0) is_sep = true;
+                                } else if (strcmp(k, "toggle-type") == 0 && vt == DBUS_TYPE_STRING) {
+                                    const char *s = NULL; dbus_message_iter_get_basic(&val, &s);
+                                    if (s && s[0]) has_toggle = true;
+                                } else if (strcmp(k, "toggle-state") == 0 && vt == DBUS_TYPE_INT32) {
+                                    dbus_int32_t ts = 0; dbus_message_iter_get_basic(&val, &ts);
+                                    checked = ts;
+                                }
+                            }
+                            dbus_message_iter_next(&props);
+                        }
+                    }
+                    if (visible && (is_sep || label[0])) {
+                        /* Avoid leading or double separators */
+                        if (is_sep && (g_tmenu_count == 0 || g_tmenu[g_tmenu_count - 1].is_sep)) {
+                            /* skip */
+                        } else {
+                            tmenu_item_t *mi = &g_tmenu[g_tmenu_count++];
+                            mi->id = cid;
+                            snprintf(mi->label, sizeof(mi->label), "%s", label);
+                            mi->enabled = enabled;
+                            mi->is_sep = is_sep;
+                            mi->checked = has_toggle ? (checked == 1 ? 1 : 0) : -1;
+                        }
+                    }
+                }
+                dbus_message_iter_next(&children);
+            }
+        }
+    }
+    dbus_message_unref(rep);
+    /* Trim trailing separator */
+    while (g_tmenu_count > 0 && g_tmenu[g_tmenu_count - 1].is_sep) g_tmenu_count--;
+    return g_tmenu_count;
+}
+
+int32_t sys_tray_menu_count(void) { return g_tmenu_count; }
+uint64_t sys_tray_menu_label(int32_t i) { return (i >= 0 && i < g_tmenu_count) ? (uint64_t)(uintptr_t)g_tmenu[i].label : 0; }
+bool sys_tray_menu_enabled(int32_t i) { return (i >= 0 && i < g_tmenu_count) ? g_tmenu[i].enabled : false; }
+bool sys_tray_menu_is_sep(int32_t i) { return (i >= 0 && i < g_tmenu_count) ? g_tmenu[i].is_sep : false; }
+int32_t sys_tray_menu_checked(int32_t i) { return (i >= 0 && i < g_tmenu_count) ? g_tmenu[i].checked : -1; }
+
+void sys_tray_menu_activate(int32_t tray_idx, int32_t menu_idx) {
+    tray_item_t *ti = get_nth_tray(tray_idx);
+    if (!g_sdbus || !ti || !ti->menu_path[0]) return;
+    if (menu_idx < 0 || menu_idx >= g_tmenu_count) return;
+    DBusMessage *msg = dbus_message_new_method_call(ti->service, ti->menu_path,
+        "com.canonical.dbusmenu", "Event");
+    if (!msg) return;
+    DBusMessageIter it, var;
+    dbus_message_iter_init_append(msg, &it);
+    dbus_int32_t id = g_tmenu[menu_idx].id;
+    const char *ev = "clicked";
+    const char *empty = "";
+    dbus_uint32_t ts = (dbus_uint32_t)time(NULL);
+    dbus_message_iter_append_basic(&it, DBUS_TYPE_INT32, &id);
+    dbus_message_iter_append_basic(&it, DBUS_TYPE_STRING, &ev);
+    dbus_message_iter_open_container(&it, DBUS_TYPE_VARIANT, "s", &var);
+    dbus_message_iter_append_basic(&var, DBUS_TYPE_STRING, &empty);
+    dbus_message_iter_close_container(&it, &var);
+    dbus_message_iter_append_basic(&it, DBUS_TYPE_UINT32, &ts);
     dbus_connection_send(g_sdbus, msg, NULL);
     dbus_connection_flush(g_sdbus);
     dbus_message_unref(msg);

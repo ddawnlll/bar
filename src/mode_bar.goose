@@ -12,6 +12,7 @@ let POP_VOLUME: i32 = 2;
 let POP_NET: i32 = 3;
 let POP_CAL: i32 = 4;
 let POP_POWER: i32 = 5;
+let POP_TRAY: i32 = 6;
 
 struct HitBox {
     x: i32,
@@ -47,6 +48,8 @@ struct BarState {
     // Calendar state
     cal_year: i32,
     cal_month: i32,
+    // Tray menu state
+    tray_menu_idx: i32,
     // Hit boxes for bar
     hits: HitBox[..64],
 }
@@ -96,6 +99,15 @@ fn open_popup(st: BarState&, kind: i32, anchor_x: i32, anchor_right: bool) {
         bridge::wl_open_popup(anchor_x, margin_b, 276, 268, anchor_right, true);
     } else if kind == POP_POWER {
         bridge::wl_open_popup(6, margin_b, 176, 188, true, true);
+    } else if kind == POP_TRAY {
+        let n = bridge::sys_tray_menu_count();
+        var ph: i32 = 16;
+        for i: i32 in 0..n {
+            if bridge::sys_tray_menu_is_sep(i) { ph += 10; }
+            else { ph += 30; }
+        }
+        if ph < 46 { ph = 46; }
+        bridge::wl_open_popup(anchor_x, margin_b, 220, ph, anchor_right, true);
     }
     bridge::wl_request_redraw(bridge::SURF_BAR);
 }
@@ -772,6 +784,38 @@ fn draw_popup_power(st: BarState&, w: i32, h: i32) {
     let _ = h;
 }
 
+fn draw_popup_tray(st: BarState&, w: i32, h: i32) {
+    let th = st.th;
+    let n = bridge::sys_tray_menu_count();
+    var y: i32 = 8;
+    for i: i32 in 0..n {
+        if bridge::sys_tray_menu_is_sep(i) {
+            bridge::wl_set_color(th.border);
+            bridge::wl_fill_rect(10, y + 4, w - 20, 1);
+            y += 10;
+            continue;
+        }
+        let en = bridge::sys_tray_menu_enabled(i);
+        let hov = en && util::in_rect(st.pop_hover_x, st.pop_hover_y, 8, y, w - 16, 28);
+        if hov {
+            bridge::wl_set_color(th.hover);
+            bridge::wl_fill_rounded(8, y, w - 16, 28, 2);
+        }
+        let chk = bridge::sys_tray_menu_checked(i);
+        let lbl = bridge::cstr(bridge::sys_tray_menu_label(i));
+        bridge::wl_set_color(if !en { th.fg_muted } else if hov { th.fg_bright } else { th.fg });
+        if chk >= 0 {
+            var buf: u8[>..] = [];
+            format(buf, if chk == 1 { "[x] " } else { "[ ] " }, lbl);
+            bridge::wl_draw_text(buf, 16, y + 6, w - 32, 0, 10, false, 0);
+        } else {
+            bridge::wl_draw_text(lbl, 16, y + 6, w - 32, 0, 10, false, 0);
+        }
+        y += 30;
+    }
+    let _ = h;
+}
+
 fn draw_popup(st: BarState&) {
     if st.popup == POP_NONE { return; }
     if !bridge::wl_begin_draw(bridge::SURF_POPUP) { return; }
@@ -789,6 +833,7 @@ fn draw_popup(st: BarState&) {
     else if st.popup == POP_NET { draw_popup_net(st, w, h); }
     else if st.popup == POP_CAL { draw_popup_cal(st, w, h); }
     else if st.popup == POP_POWER { draw_popup_power(st, w, h); }
+    else if st.popup == POP_TRAY { draw_popup_tray(st, w, h); }
 
     bridge::wl_end_draw(bridge::SURF_POPUP);
 }
@@ -833,8 +878,23 @@ fn handle_bar_click(st: BarState&, x: i32, y: i32, btn: i32) {
             } else if hb.kind == 10 { // Power
                 open_popup(st, POP_POWER, 6, true);
             } else if hb.kind == 11 { // System Tray item
-                if st.popup != POP_NONE { close_popup(st); }
-                bridge::sys_tray_click(hb.index, x, y, btn);
+                if btn == bridge::BTN_RIGHT {
+                    let was_same = (st.popup == POP_TRAY && st.tray_menu_idx == hb.index);
+                    if st.popup != POP_NONE { close_popup(st); }
+                    if !was_same {
+                        let cnt = bridge::sys_tray_menu_load(hb.index);
+                        if cnt > 0 {
+                            st.tray_menu_idx = hb.index;
+                            let rx = w - (hb.x + hb.w);
+                            open_popup(st, POP_TRAY, if rx < 6 { 6 } else { rx }, true);
+                        } else {
+                            bridge::sys_tray_click(hb.index, x, y, btn);
+                        }
+                    }
+                } else {
+                    if st.popup != POP_NONE { close_popup(st); }
+                    bridge::sys_tray_click(hb.index, x, y, btn);
+                }
             }
             return;
         }
@@ -965,6 +1025,24 @@ fn handle_popup_click(st: BarState&, x: i32, y: i32) {
                 close_popup(st);
                 bridge::sys_power_action(idx);
             }
+        }
+    } else if st.popup == POP_TRAY {
+        let n = bridge::sys_tray_menu_count();
+        var cy: i32 = 8;
+        for i: i32 in 0..n {
+            if bridge::sys_tray_menu_is_sep(i) {
+                cy += 10;
+                continue;
+            }
+            if util::in_rect(x, y, 8, cy, w - 16, 28) {
+                if bridge::sys_tray_menu_enabled(i) {
+                    let tidx = st.tray_menu_idx;
+                    close_popup(st);
+                    bridge::sys_tray_menu_activate(tidx, i);
+                }
+                return;
+            }
+            cy += 30;
         }
     }
 }

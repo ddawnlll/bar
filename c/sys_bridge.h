@@ -154,12 +154,19 @@ int32_t sys_cfg_shortcut_count(void);
 uint64_t sys_cfg_shortcut_key(int32_t idx);
 uint64_t sys_cfg_shortcut_action(int32_t idx);
 
-/* System Tray (StatusNotifierWatcher / StatusNotifierItem over Session D-Bus) */
+/* System Tray (StatusNotifierWatcher / StatusNotifierItem + dbusmenu over Session D-Bus) */
 int32_t sys_tray_init(void);
 void sys_tray_shutdown(void);
 bool sys_tray_dispatch(void);
 int32_t sys_tray_count(void);
 uint64_t sys_tray_label(int32_t idx);
 void sys_tray_click(int32_t idx, int32_t x, int32_t y, int32_t btn);
+int32_t sys_tray_menu_load(int32_t tray_idx);
+int32_t sys_tray_menu_count(void);
+uint64_t sys_tray_menu_label(int32_t idx);
+bool sys_tray_menu_enabled(int32_t idx);
+bool sys_tray_menu_is_sep(int32_t idx);
+int32_t sys_tray_menu_checked(int32_t idx);
+void sys_tray_menu_activate(int32_t tray_idx, int32_t menu_idx);
 
 #endif

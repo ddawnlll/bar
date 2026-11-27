@@ -272,6 +272,13 @@ extern fn sys_tray_dispatch() -> bool;
 extern fn sys_tray_count() -> i32;
 extern fn sys_tray_label(idx: i32) -> u64;
 extern fn sys_tray_click(idx: i32, x: i32, y: i32, btn: i32);
+extern fn sys_tray_menu_load(tray_idx: i32) -> i32;
+extern fn sys_tray_menu_count() -> i32;
+extern fn sys_tray_menu_label(idx: i32) -> u64;
+extern fn sys_tray_menu_enabled(idx: i32) -> bool;
+extern fn sys_tray_menu_is_sep(idx: i32) -> bool;
+extern fn sys_tray_menu_checked(idx: i32) -> i32;
+extern fn sys_tray_menu_activate(tray_idx: i32, menu_idx: i32);
 
 fn cstr(p: u64) -> u8[>..] {
     return ffi::cstr(p);
