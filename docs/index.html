@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>bar - Native Wayland panel, activity monitor, and settings</title>
+  <meta name="description" content="A single-binary Wayland panel, activity monitor, and settings utility written in Goose and C for wlroots compositors.">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <div class="title-row">
+      <h1>bar</h1>
+      <nav aria-label="Primary">
+        <a href="#screenshots">Screenshots</a>
+        <a href="#features">Features</a>
+        <a href="#install">Install</a>
+        <a href="#benchmarks">Benchmarks</a>
+        <a href="#docs">Usage</a>
+        <a href="https://github.com/ddawnlll/bar">Source</a>
+      </nav>
+    </div>
+    <p class="lead">
+      A native Wayland desktop panel, activity monitor, and settings utility in one 296 KB binary.
+      Written in Goose and C over <code>wayland-client</code>, <code>freetype2</code>, <code>xkbcommon</code>, and <code>libdbus-1</code>.
+    </p>
+  </header>
+
+  <main>
+    <section id="screenshots">
+      <h2>Screenshots</h2>
+      <figure>
+        <img src="img/bar.png" alt="bar running along the bottom edge of a 2560x1440 labwc desktop showing Apps, workspaces 1 to 4, taskbar windows, Steam tray item, memory, volume, network, clock, settings, and power controls." width="2560" height="34">
+        <figcaption><code>bar</code> anchored at the bottom of a 2560x1440 labwc desktop (34 px height, Tao Dark theme).</figcaption>
+      </figure>
+
+      <div class="shots-pair">
+        <figure>
+          <img src="img/monitor.png" alt="Activity Monitor window displaying CPU and memory graphs, swap, disk and network throughput, search box, Terminate and Kill buttons, and a process table." width="762" height="604">
+          <figcaption><code>bar monitor</code> reading live metrics from <code>/proc</code>. No polling occurs when the window is closed.</figcaption>
+        </figure>
+        <figure>
+          <img src="img/settings.png" alt="Settings window with Display, Audio, Network and BT, Input, Appearance, and Power tabs, showing DP-1 resolution and refresh rate selection." width="722" height="564">
+          <figcaption><code>bar settings</code> configuring output modes over <code>wlr-output-management-unstable-v1</code>.</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section id="features">
+      <h2>Implemented Features</h2>
+      <p>
+        <code>bar</code> renders directly into triple-buffered Wayland shared-memory ARGB32 surfaces using FreeType2.
+        It does not depend on GTK, Qt, Cairo, or Pango.
+      </p>
+      <ul>
+        <li><strong>Panel (<code>bar</code>, <code>bar --top</code>):</strong> searchable <code>.desktop</code> launcher, <code>ext-workspace-v1</code> workspaces, <code>wlr-foreign-toplevel-management</code> taskbar, built-in <code>StatusNotifierWatcher</code> system tray with native <code>com.canonical.dbusmenu</code> popups, PipeWire/WirePlumber volume popup, NetworkManager and BlueZ popup, battery status, monthly calendar, and <code>login1</code> power menu.</li>
+        <li><strong>Activity Monitor (<code>bar monitor</code>):</strong> live CPU and memory graphs, swap, disk and network IO rates, filterable and sortable process table, and <code>SIGTERM</code> / <code>SIGKILL</code> actions.</li>
+        <li><strong>Settings (<code>bar settings</code>):</strong> Display modes and scaling, Audio devices and levels, Network and Bluetooth, Input and keyboard shortcuts, 4 color themes (Tao Dark, Tao Parchment, Sumi Ink, Moss) with <code>swaybg</code> wallpaper selection, and Power actions.</li>
+      </ul>
+
+      <h3>Compositor Support</h3>
+      <p>
+        Built and tested on <strong>labwc 0.20.3</strong> (wlroots 0.20.2). Works on wlroots compositors that expose
+        <code>wlr-layer-shell-unstable-v1</code>, <code>xdg-shell</code>, <code>wlr-foreign-toplevel-management-unstable-v1</code>,
+        <code>ext-workspace-v1</code>, <code>wlr-output-management-unstable-v1</code>, and <code>cursor-shape-v1</code>.
+        Persistent Display and Input configuration writes to <code>~/.config/labwc/</code>.
+      </p>
+    </section>
+
+    <section id="install">
+      <h2>Build and Install</h2>
+      <p>
+        Requires the <a href="https://github.com/aardappel/goose">Goose</a> compiler, a C compiler, and development headers for
+        <code>wayland-client</code>, <code>freetype2</code>, <code>xkbcommon</code>, and <code>dbus-1</code>.
+      </p>
+      <pre><code># Arch Linux / CachyOS dependencies
+sudo pacman -S wayland freetype2 libxkbcommon dbus
+
+# Clone, build, and install
+git clone https://github.com/ddawnlll/bar.git
+cd bar
+goose build bar.goose
+install -Dm755 bar ~/.local/bin/bar</code></pre>
+      <p class="note">
+        Optional runtime tools used by specific controls: <code>wpctl</code> (audio), <code>nmcli</code> (Wi-Fi),
+        <code>bluetoothctl</code> (Bluetooth), <code>swaylock</code> (lock), <code>swaybg</code> (wallpaper), and <code>wlr-randr</code> (startup display mode).
+      </p>
+    </section>
+
+    <section id="benchmarks">
+      <h2>Measured Performance</h2>
+      <p>
+        Measured on CachyOS (Linux 7.3.6-3-cachyos), labwc 0.20.3, 2560x1440 at 165 Hz, compiled with <code>goose v2026.4</code>.
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Metric</th>
+              <th><code>bar</code></th>
+              <th><code>bar monitor</code></th>
+              <th><code>bar settings</code></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Executable size (shared binary)</td>
+              <td class="num">296 KB</td>
+              <td class="num">296 KB</td>
+              <td class="num">296 KB</td>
+            </tr>
+            <tr>
+              <td>RSS (<code>smaps_rollup</code>)</td>
+              <td class="num">10.3 MB</td>
+              <td class="num">10.8 MB</td>
+              <td class="num">12.1 MB</td>
+            </tr>
+            <tr>
+              <td>PSS (<code>smaps_rollup</code>)</td>
+              <td class="num">2.6 MB</td>
+              <td class="num">2.7 MB</td>
+              <td class="num">3.3 MB</td>
+            </tr>
+            <tr>
+              <td>Private dirty memory</td>
+              <td class="num">1.4 MB</td>
+              <td class="num">1.1 MB</td>
+              <td class="num">1.1 MB</td>
+            </tr>
+            <tr>
+              <td>Cold startup to D-Bus ready (median of 5)</td>
+              <td class="num">3.5 ms</td>
+              <td class="num">-</td>
+              <td class="num">-</td>
+            </tr>
+            <tr>
+              <td>Idle CPU over 10 s (<code>/proc/stat</code>)</td>
+              <td class="num">0.1%</td>
+              <td class="num">-</td>
+              <td class="num">-</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="note">
+        The panel sleeps in a single <code>poll()</code> loop over the Wayland, System D-Bus, and Session D-Bus file descriptors,
+        waking on events, minute boundaries, and 5-second memory/battery ticks.
+      </p>
+    </section>
+
+    <section id="docs">
+      <h2>Usage and Configuration</h2>
+      <pre><code>bar            # Bottom panel (default)
+bar --top      # Top panel
+bar monitor    # Activity Monitor
+bar settings   # Settings</code></pre>
+      <p>
+        Start the panel from <code>~/.config/labwc/autostart</code> with <code>bar &gt;/dev/null 2&gt;&amp;1 &amp;</code>.
+        Theme selection is stored in <code>~/.config/bar/config</code> as <code>theme=0</code> (0: Tao Dark, 1: Tao Parchment, 2: Sumi Ink, 3: Moss).
+      </p>
+      <ul>
+        <li><code>pkill -USR1 -x bar</code> reloads the theme from <code>~/.config/bar/config</code>.</li>
+        <li><code>pkill -USR2 -x bar</code> refreshes the volume readout after hardware media key presses.</li>
+      </ul>
+      <p>
+        Full architecture notes, known limitations, and contribution guidelines are in the
+        <a href="https://github.com/ddawnlll/bar#readme">repository README</a>.
+      </p>
+    </section>
+  </main>
+
+  <footer>
+    <span>MIT License &middot; <a href="https://github.com/ddawnlll/bar/blob/main/LICENSE">LICENSE</a></span>
+    <span><a href="https://github.com/ddawnlll/bar">github.com/ddawnlll/bar</a></span>
+  </footer>
+</body>
+</html>

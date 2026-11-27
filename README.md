@@ -1,0 +1,214 @@
+# bar
+
+A native Wayland desktop bar, activity monitor, and settings panel compiled into a single binary.
+
+Written in Goose with a C interop layer over `wayland-client`, `freetype2`, `xkbcommon`, and `libdbus-1`. Renders directly into shared-memory ARGB32 buffers without Cairo, Pango, GTK, or Qt.
+
+Website: <https://ddawnlll.github.io/bar/>
+
+## Screenshots
+
+### Panel (`bar`)
+
+![bar running at the bottom of a 2560x1440 labwc desktop](docs/img/bar.png)
+
+### Activity Monitor (`bar monitor`)
+
+![Activity Monitor showing CPU, memory, swap, disk, network IO, and process list](docs/img/monitor.png)
+
+### Settings (`bar settings`)
+
+![Settings window showing Display configuration for DP-1 at 2560x1440 165 Hz](docs/img/settings.png)
+
+## Features
+
+All three modes ship in one `bar` executable (~296 KB unstripped):
+
+- **Panel (`bar`, `bar --top`)**
+  - 34 px layer-shell panel anchored to the bottom or top edge (`LAYER_TOP`).
+  - Searchable `.desktop` application launcher (lazy-scanned on open, freed on close).
+  - Workspace switcher (`ext-workspace-v1`) and running window taskbar (`wlr-foreign-toplevel-management-unstable-v1`, left-click to focus/minimize, right-click to close).
+  - Built-in system tray (`org.kde.StatusNotifierWatcher` and `org.freedesktop.StatusNotifierWatcher` on Session D-Bus) with native `com.canonical.dbusmenu` right-click popups anchored above the tray item.
+  - Memory usage indicator (click to open `bar monitor`).
+  - Audio volume and microphone popup (`wpctl` / PipeWire-WirePlumber) with mute toggles and default device switching.
+  - Network and Bluetooth popup (System D-Bus + `nmcli` / `bluetoothctl`) with Wi-Fi scan/connect and Bluetooth scan/pair/connect.
+  - Battery indicator (shown automatically when `/sys/class/power_supply/BAT*` is present).
+  - Clock with interactive monthly calendar popup.
+  - Power menu (Lock via `swaylock`, Logout, Suspend, Restart, Shutdown via `org.freedesktop.login1`).
+- **Activity Monitor (`bar monitor`)**
+  - Live CPU and memory history graphs sampled from `/proc/stat` and `/proc/meminfo`.
+  - Swap, disk read/write throughput (`/proc/diskstats`), and network RX/TX throughput (`/proc/net/dev`).
+  - Filterable, sortable process table with `SIGTERM` and `SIGKILL` controls.
+  - Zero background polling when closed.
+- **Settings (`bar settings`)**
+  - **Display**: lists outputs and modes via `wlr-output-management-unstable-v1`, applies resolution, refresh rate, and scale live, and writes `wlr-randr` lines to `~/.config/labwc/autostart`.
+  - **Audio**: sink/source volume sliders, mute toggles, and default device selection.
+  - **Network & BT**: Wi-Fi and Bluetooth controls.
+  - **Input**: pointer acceleration, natural scroll, tap-to-click, keyboard layout, and shortcut viewer (`~/.config/labwc/rc.xml` and `~/.config/labwc/environment`).
+  - **Appearance**: four built-in themes (Tao Dark, Tao Parchment, Sumi Ink, Moss) and wallpaper picker (`swaybg`), persisted to `~/.config/bar/config` and reloaded live via `SIGUSR1`.
+  - **Power**: screen lock and session power actions.
+
+## Supported Wayland Compositors
+
+Developed and tested on **labwc** (`0.20.3`, `wlroots 0.20.2`).
+
+Any wlroots-based compositor implementing these Wayland protocols will run `bar`:
+
+| Protocol | Used for |
+| --- | --- |
+| `wlr-layer-shell-unstable-v1` | Bar and popup surfaces |
+| `xdg-shell` and `xdg-decoration-unstable-v1` | Activity Monitor and Settings windows |
+| `wlr-foreign-toplevel-management-unstable-v1` | Taskbar window list, focus, minimize, close |
+| `ext-workspace-v1` | Workspace switcher |
+| `wlr-output-management-unstable-v1` | Display resolution, refresh rate, and scale in `bar settings` |
+| `cursor-shape-v1` (with `tablet-unstable-v2`) | Pointer cursor reset on surface enter |
+
+Config persistence in `bar settings` (Display, Input, Wallpaper) writes to `labwc` files (`~/.config/labwc/{rc.xml,environment,autostart}`). On other compositors (such as Sway, River, or Wayfire), the bar, popups, Activity Monitor, and live `wlr-output-management` switching work, while `labwc` file writers are no-ops unless those files exist.
+
+## Dependencies
+
+### Build
+
+- [Goose](https://github.com/aardappel/goose) compiler (`goose`)
+- C compiler (`cc` / `gcc` or `clang`)
+- Development headers and libraries:
+  - `wayland` (`libwayland-client`)
+  - `freetype2` (`libfreetype`)
+  - `libxkbcommon`
+  - `dbus` (`libdbus-1`)
+
+On Arch Linux / CachyOS:
+
+```sh
+sudo pacman -S wayland freetype2 libxkbcommon dbus
+```
+
+Generated Wayland protocol sources live in `c/proto/` alongside the XML specs in `protocols/`, so `wayland-scanner` is only needed if you regenerate them.
+
+### Runtime (optional per feature)
+
+- Fonts: searches `/usr/share/fonts/TTF/IBMPlexSans-{Regular,Bold}.ttf` and `IBMPlexMono-Regular.ttf`, falling back to `DejaVuSans` / `NotoSans`.
+- Audio controls: `wpctl` (WirePlumber / PipeWire).
+- Wi-Fi connect/scan: `nmcli` (NetworkManager).
+- Bluetooth scan/connect: `bluetoothctl` (BlueZ).
+- Screen lock: `swaylock`.
+- Wallpaper switching: `swaybg`.
+- Display persistence on startup: `wlr-randr`.
+
+## Build and Install
+
+```sh
+git clone https://github.com/ddawnlll/bar.git
+cd bar
+goose build bar.goose
+install -Dm755 bar ~/.local/bin/bar
+```
+
+To regenerate Wayland protocol C bindings if you update any XML in `protocols/`:
+
+```sh
+for xml in protocols/*.xml; do
+    base=$(basename "$xml" .xml)
+    wayland-scanner client-header "$xml" "c/proto/${base}-client-protocol.h"
+    wayland-scanner private-code "$xml" "c/proto/${base}-protocol.c"
+done
+```
+
+## Usage
+
+```sh
+bar            # Start bottom panel (default)
+bar --top      # Start panel anchored to the top edge
+bar monitor    # Open Activity Monitor window
+bar settings   # Open Settings window
+bar --help     # Print usage
+```
+
+### labwc Integration
+
+In `~/.config/labwc/autostart`:
+
+```sh
+bar >/dev/null 2>&1 &
+```
+
+To refresh the volume indicator immediately when pressing hardware media keys, send `SIGUSR2` from `~/.config/labwc/rc.xml`:
+
+```xml
+<keybind key="XF86AudioRaiseVolume">
+  <action name="Execute" command="sh -c 'wpctl set-volume -l 1.5 @DEFAULT_AUDIO_SINK@ 5%+ && pkill -USR2 -x bar'" />
+</keybind>
+<keybind key="XF86AudioLowerVolume">
+  <action name="Execute" command="sh -c 'wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%- && pkill -USR2 -x bar'" />
+</keybind>
+<keybind key="XF86AudioMute">
+  <action name="Execute" command="sh -c 'wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle && pkill -USR2 -x bar'" />
+</keybind>
+```
+
+### Configuration
+
+`~/.config/bar/config` stores the active theme ID (`0` = Tao Dark, `1` = Tao Parchment, `2` = Sumi Ink, `3` = Moss):
+
+```ini
+theme=0
+```
+
+Send `SIGUSR1` (`pkill -USR1 -x bar`) to reload the theme without restarting.
+
+## Measured Performance
+
+Measured on CachyOS (Linux `7.3.6-3-cachyos`), `labwc 0.20.3` (`wlroots 0.20.2`), 2560x1440 display at 165 Hz, compiled with `goose v2026.4`.
+
+| Metric | `bar` (panel) | `bar monitor` | `bar settings` |
+| --- | --- | --- | --- |
+| Binary size (shared executable) | 296 KB (302,672 B) | same binary | same binary |
+| RSS (`/proc/$PID/smaps_rollup`) | 10.3 MB | 10.8 MB | 12.1 MB |
+| PSS (`/proc/$PID/smaps_rollup`) | 2.6 MB | 2.7 MB | 3.3 MB |
+| Private dirty memory | 1.4 MB | 1.1 MB | 1.1 MB |
+| Cold startup to D-Bus ready (median of 5 runs) | 3.5 ms | - | - |
+| Idle CPU over 10 s (`/proc/$PID/stat`) | 0.1% (1 tick) | - | - |
+
+Startup time was measured from `exec` until `org.kde.StatusNotifierWatcher` became owned on the session D-Bus (which runs after Wayland connection, FreeType font load, layer-shell surface creation, and system D-Bus setup). Individual runs: `3.5, 5.1, 3.5, 3.4, 3.6 ms`.
+
+## Architecture
+
+```text
+bar.goose                CLI entrypoint (bar | monitor | settings)
+bar.build                Goose C-interop build manifest
+src/
+  bridge.goose           Extern declarations for wl_bridge and sys_bridge
+  mode_bar.goose         Panel layout, popups (launcher, audio, net/bt, calendar, power, tray)
+  mode_monitor.goose     Activity Monitor UI and process table
+  mode_settings.goose    Settings UI (6 tabs)
+  theme.goose            4 warm color palettes
+  util.goose             Geometry and formatting helpers
+c/
+  wl_bridge.{h,c}        Wayland client, triple-buffered SHM surfaces, FreeType2 text, event loop
+  sys_bridge.{h,c}       /proc & /sys readers, PipeWire/wpctl, System D-Bus, SNI + dbusmenu host, config writers
+  proto/                 Generated Wayland protocol C bindings
+protocols/               Wayland protocol XML definitions
+```
+
+The event loop blocks in a single `poll()` call over three file descriptors: the Wayland display socket, the System D-Bus connection (NetworkManager / BlueZ), and the Session D-Bus connection (StatusNotifierWatcher). Timers wake only on minute boundaries for the clock and every 5 seconds for memory/battery updates.
+
+## Known Limitations
+
+- **Single output**: the panel binds to the default compositor output (`wl_output = NULL`) rather than spawning one surface per monitor.
+- **Text-first system tray**: tray entries display cleaned application names with a status dot rather than decoding SNI ARGB pixmaps or icon theme lookups. Submenus deeper than one level in `com.canonical.dbusmenu` are not expanded.
+- **Settings persistence**: Display, Input, and Wallpaper persistence targets `labwc` (`~/.config/labwc/`).
+- **Font paths**: FreeType loads TTF files from fixed `/usr/share/fonts/TTF/` and `/usr/share/fonts/noto/` paths rather than querying Fontconfig (keeping RSS low).
+- **CLI helpers**: Wi-Fi connection, Bluetooth pairing, and PipeWire volume changes shell out to `nmcli`, `bluetoothctl`, and `wpctl` on user action.
+
+## Contributing
+
+Bug reports and patches are welcome via GitHub issues and pull requests at <https://github.com/ddawnlll/bar>.
+
+Please keep changes small, direct, and dependency-free:
+- Avoid adding GUI toolkits, Cairo/Pango, or background daemons.
+- Keep idle memory and wakeups low; test RSS via `/proc/$PID/smaps_rollup`.
+- Test changes live on a Wayland compositor (`labwc` or another wlroots compositor) before opening a PR.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

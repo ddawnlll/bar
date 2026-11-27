@@ -1347,7 +1347,7 @@ void sys_cfg_persist_display(gs_str_t name, int32_t w, int32_t h, int32_t refres
         char line[512];
         while (fgets(line, sizeof(line), in)) {
             if (!replaced && strstr(line, "wlr-randr") && strstr(line, "--output")) {
-                fprintf(out, "\"$HOME/.local/share/wlr-randr/usr/bin/wlr-randr\" --output %s --mode %dx%d@%.6fHz --scale %.2f\n",
+                fprintf(out, "wlr-randr --output %s --mode %dx%d@%.6fHz --scale %.2f\n",
                         nbuf, w, h, hz, scale);
                 replaced = true;
             } else {
