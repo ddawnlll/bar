@@ -2,7 +2,7 @@
 
 A native Wayland desktop bar, activity monitor, and settings panel compiled into a single binary.
 
-Written in Goose with a C interop layer over `wayland-client`, `freetype2`, `xkbcommon`, and `libdbus-1`. Renders directly into shared-memory ARGB32 buffers without Cairo, Pango, GTK, or Qt.
+Written in Goose with a C interop layer over `wayland-client`, `freetype2`, `libpng`, `xkbcommon`, and `libdbus-1`. Renders directly into shared-memory ARGB32 buffers without Cairo, Pango, GTK, or Qt.
 
 Website: <https://ddawnlll.github.io/bar/>
 
@@ -22,13 +22,13 @@ Website: <https://ddawnlll.github.io/bar/>
 
 ## Features
 
-All three modes ship in one `bar` executable (~296 KB unstripped):
+All three modes ship in one `bar` executable (~328 KB unstripped):
 
 - **Panel (`bar`, `bar --top`)**
   - 34 px layer-shell panel anchored to the bottom or top edge (`LAYER_TOP`).
-  - Searchable `.desktop` application launcher (lazy-scanned on open, freed on close).
-  - Workspace switcher (`ext-workspace-v1`) and running window taskbar (`wlr-foreign-toplevel-management-unstable-v1`, left-click to focus/minimize, right-click to close).
-  - Built-in system tray (`org.kde.StatusNotifierWatcher` and `org.freedesktop.StatusNotifierWatcher` on Session D-Bus) with native `com.canonical.dbusmenu` right-click popups anchored above the tray item.
+  - Searchable `.desktop` application launcher with 16x16 PNG icons (lazy-scanned on open, freed on close).
+  - Workspace switcher (`ext-workspace-v1`) and running window taskbar (`wlr-foreign-toplevel-management-unstable-v1`, with app icons, left-click to focus/minimize, right-click to close).
+  - Built-in system tray (`org.kde.StatusNotifierWatcher` and `org.freedesktop.StatusNotifierWatcher` on Session D-Bus) with SNI `IconPixmap` / `IconName` icons and native `com.canonical.dbusmenu` right-click popups anchored above the tray item.
   - Memory usage indicator (click to open `bar monitor`).
   - Audio volume and microphone popup (`wpctl` / PipeWire-WirePlumber) with mute toggles and default device switching.
   - Network and Bluetooth popup (System D-Bus + `nmcli` / `bluetoothctl`) with Wi-Fi scan/connect and Bluetooth scan/pair/connect.
@@ -45,7 +45,8 @@ All three modes ship in one `bar` executable (~296 KB unstripped):
   - **Audio**: sink/source volume sliders, mute toggles, and default device selection.
   - **Network & BT**: Wi-Fi and Bluetooth controls.
   - **Input**: pointer acceleration, natural scroll, tap-to-click, keyboard layout, and shortcut viewer (`~/.config/labwc/rc.xml` and `~/.config/labwc/environment`).
-  - **Appearance**: four built-in themes (Tao Dark, Tao Parchment, Sumi Ink, Moss) and wallpaper picker (`swaybg`), persisted to `~/.config/bar/config` and reloaded live via `SIGUSR1`.
+  - **Appearance**: toggle app icons (`Show Icons` / `Text Only`), bar position (`Bottom` / `Top`), bar height (`30` / `34` / `38 px`), font size (`9` / `10` / `11 pt`), and wallpaper picker (`swaybg`).
+  - **Themes**: 8 pre-defined themes (Tao Dark, Tao Parchment, Sumi Ink, Moss, Gruvbox Dark, Nord, Rose Pine, Catppuccin Mocha) with live color swatches, plus a custom theme editor saving to `~/.config/bar/themes/<name>.theme` and reloading live via `SIGUSR1`.
   - **Power**: screen lock and session power actions.
 
 ## Supported Wayland Compositors
@@ -74,13 +75,14 @@ Config persistence in `bar settings` (Display, Input, Wallpaper) writes to `labw
 - Development headers and libraries:
   - `wayland` (`libwayland-client`)
   - `freetype2` (`libfreetype`)
+  - `libpng` (`libpng16`)
   - `libxkbcommon`
   - `dbus` (`libdbus-1`)
 
 On Arch Linux / CachyOS:
 
 ```sh
-sudo pacman -S wayland freetype2 libxkbcommon dbus
+sudo pacman -S wayland freetype2 libpng libxkbcommon dbus
 ```
 
 Generated Wayland protocol sources live in `c/proto/` alongside the XML specs in `protocols/`, so `wayland-scanner` is only needed if you regenerate them.
@@ -148,13 +150,17 @@ To refresh the volume indicator immediately when pressing hardware media keys, s
 
 ### Configuration
 
-`~/.config/bar/config` stores the active theme ID (`0` = Tao Dark, `1` = Tao Parchment, `2` = Sumi Ink, `3` = Moss):
+`~/.config/bar/config` stores theme and appearance preferences:
 
 ```ini
 theme=0
+icons=1
+position=bottom
+height=34
+font_size=10
 ```
 
-Send `SIGUSR1` (`pkill -USR1 -x bar`) to reload the theme without restarting.
+Set `theme=custom:<name>` to load a custom theme from `~/.config/bar/themes/<name>.theme`. Send `SIGUSR1` (`pkill -USR1 -x bar`) to reload theme, icon, and font settings without restarting.
 
 ## Measured Performance
 
@@ -195,7 +201,7 @@ The event loop blocks in a single `poll()` call over three file descriptors: the
 ## Known Limitations
 
 - **Single output**: the panel binds to the default compositor output (`wl_output = NULL`) rather than spawning one surface per monitor.
-- **Text-first system tray**: tray entries display cleaned application names with a status dot rather than decoding SNI ARGB pixmaps or icon theme lookups. Submenus deeper than one level in `com.canonical.dbusmenu` are not expanded.
+- **System tray**: decodes SNI `IconPixmap` and PNG `IconName` icons at 16x16; submenus deeper than one level in `com.canonical.dbusmenu` are not expanded.
 - **Settings persistence**: Display, Input, and Wallpaper persistence targets `labwc` (`~/.config/labwc/`).
 - **Font paths**: FreeType loads TTF files from fixed `/usr/share/fonts/TTF/` and `/usr/share/fonts/noto/` paths rather than querying Fontconfig (keeping RSS low).
 - **CLI helpers**: Wi-Fi connection, Bluetooth pairing, and PipeWire volume changes shell out to `nmcli`, `bluetoothctl`, and `wpctl` on user action.

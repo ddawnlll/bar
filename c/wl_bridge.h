@@ -97,6 +97,12 @@ void wl_unclip(void);
 void wl_draw_text(gs_str_t text, int32_t x, int32_t y, int32_t max_w, int32_t mono, int32_t size_pt, bool bold, int32_t align);
 int32_t wl_measure_text(gs_str_t text, int32_t mono, int32_t size_pt, bool bold);
 
+/* 16x16 ARGB32 icon cache (libpng + SNI pixmaps) */
+int32_t wl_icon_load(gs_str_t name);
+int32_t wl_icon_load_cstr(const char *name);
+int32_t wl_icon_register_argb_be(const char *key, const uint8_t *argb_be, int32_t w, int32_t h);
+bool wl_draw_icon(int32_t icon_id, int32_t x, int32_t y);
+
 /* Foreign toplevel management */
 int32_t wl_toplevel_count(void);
 uint64_t wl_toplevel_title(int32_t idx);

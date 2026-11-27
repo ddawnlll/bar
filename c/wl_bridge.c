@@ -18,6 +18,8 @@
 #include <xkbcommon/xkbcommon.h>
 #include <ft2build.h>
 #include FT_FREETYPE_H
+#include <png.h>
+#include <ctype.h>
 
 #include "proto/xdg-shell-client-protocol.h"
 #include "proto/xdg-decoration-unstable-v1-client-protocol.h"
@@ -1421,4 +1423,240 @@ bool wl_output_apply(int32_t head_idx, int32_t mode_idx, double scale) {
     zwlr_output_configuration_v1_apply(cfg);
     wl_display_roundtrip(g_display);
     return g_cfg_result == 1;
+}
+
+/* ---- 16x16 ARGB32 Icon Cache (libpng + SNI IconPixmap) ---- */
+#define MAX_ICONS 96
+#define ICON_SZ   16
+typedef struct {
+    bool used;
+    bool ok;
+    char key[96];
+    uint32_t px[ICON_SZ * ICON_SZ];
+} icon_entry_t;
+
+static icon_entry_t g_icons[MAX_ICONS];
+
+static void box_downscale_rgba(const uint8_t *src, int sw, int sh, bool is_argb_be, uint32_t *dst) {
+    for (int dy = 0; dy < ICON_SZ; dy++) {
+        int sy0 = (dy * sh) / ICON_SZ;
+        int sy1 = ((dy + 1) * sh) / ICON_SZ;
+        if (sy1 <= sy0) sy1 = sy0 + 1;
+        if (sy1 > sh) sy1 = sh;
+        for (int dx = 0; dx < ICON_SZ; dx++) {
+            int sx0 = (dx * sw) / ICON_SZ;
+            int sx1 = ((dx + 1) * sw) / ICON_SZ;
+            if (sx1 <= sx0) sx1 = sx0 + 1;
+            if (sx1 > sw) sx1 = sw;
+            uint32_t sr = 0, sg = 0, sb = 0, sa = 0, cnt = 0;
+            for (int sy = sy0; sy < sy1; sy++) {
+                for (int sx = sx0; sx < sx1; sx++) {
+                    const uint8_t *p = src + ((size_t)sy * (size_t)sw + (size_t)sx) * 4;
+                    uint8_t r, g, b, a;
+                    if (is_argb_be) { a = p[0]; r = p[1]; g = p[2]; b = p[3]; }
+                    else            { r = p[0]; g = p[1]; b = p[2]; a = p[3]; }
+                    sr += (uint32_t)r * a;
+                    sg += (uint32_t)g * a;
+                    sb += (uint32_t)b * a;
+                    sa += a;
+                    cnt++;
+                }
+            }
+            if (cnt == 0 || sa == 0) {
+                dst[dy * ICON_SZ + dx] = 0;
+            } else {
+                uint32_t a = sa / cnt;
+                uint32_t r = sr / sa;
+                uint32_t g = sg / sa;
+                uint32_t b = sb / sa;
+                if (a > 255) a = 255;
+                if (r > 255) r = 255;
+                if (g > 255) g = 255;
+                if (b > 255) b = 255;
+                dst[dy * ICON_SZ + dx] = (a << 24) | (r << 16) | (g << 8) | b;
+            }
+        }
+    }
+}
+
+static bool load_png_to_16(const char *path, uint32_t *dst) {
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return false;
+    uint8_t sig[8];
+    if (fread(sig, 1, 8, fp) != 8 || png_sig_cmp(sig, 0, 8) != 0) {
+        fclose(fp);
+        return false;
+    }
+    png_structp png = png_create_read_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
+    if (!png) { fclose(fp); return false; }
+    png_infop info = png_create_info_struct(png);
+    if (!info) { png_destroy_read_struct(&png, NULL, NULL); fclose(fp); return false; }
+    if (setjmp(png_jmpbuf(png))) {
+        png_destroy_read_struct(&png, &info, NULL);
+        fclose(fp);
+        return false;
+    }
+    png_init_io(png, fp);
+    png_set_sig_bytes(png, 8);
+    png_read_info(png, info);
+
+    png_uint_32 w = png_get_image_width(png, info);
+    png_uint_32 h = png_get_image_height(png, info);
+    int ct = png_get_color_type(png, info);
+    int bd = png_get_bit_depth(png, info);
+    if (w == 0 || h == 0 || w > 1024 || h > 1024) {
+        png_destroy_read_struct(&png, &info, NULL);
+        fclose(fp);
+        return false;
+    }
+    if (bd == 16) png_set_strip_16(png);
+    if (ct == PNG_COLOR_TYPE_PALETTE) png_set_palette_to_rgb(png);
+    if (ct == PNG_COLOR_TYPE_GRAY && bd < 8) png_set_expand_gray_1_2_4_to_8(png);
+    if (png_get_valid(png, info, PNG_INFO_tRNS)) png_set_tRNS_to_alpha(png);
+    if (ct == PNG_COLOR_TYPE_GRAY || ct == PNG_COLOR_TYPE_GRAY_ALPHA) png_set_gray_to_rgb(png);
+    if (ct == PNG_COLOR_TYPE_RGB || ct == PNG_COLOR_TYPE_GRAY || ct == PNG_COLOR_TYPE_PALETTE)
+        png_set_filler(png, 0xFF, PNG_FILLER_AFTER);
+    png_read_update_info(png, info);
+
+    uint8_t *rgba = (uint8_t *)malloc((size_t)w * (size_t)h * 4);
+    png_bytep *rows = (png_bytep *)malloc((size_t)h * sizeof(png_bytep));
+    if (!rgba || !rows) {
+        free(rgba); free(rows);
+        png_destroy_read_struct(&png, &info, NULL);
+        fclose(fp);
+        return false;
+    }
+    for (png_uint_32 y = 0; y < h; y++) rows[y] = rgba + (size_t)y * (size_t)w * 4;
+    png_read_image(png, rows);
+    png_destroy_read_struct(&png, &info, NULL);
+    fclose(fp);
+
+    box_downscale_rgba(rgba, (int)w, (int)h, false, dst);
+    free(rows);
+    free(rgba);
+    return true;
+}
+
+static bool try_find_icon_png(const char *name, char *out, size_t cap) {
+    if (!name || !name[0]) return false;
+    if (name[0] == '/') {
+        if (access(name, R_OK) == 0) { snprintf(out, cap, "%s", name); return true; }
+        return false;
+    }
+    const char *home = getenv("HOME");
+    static const char *sizes[] = { "32x32", "48x48", "24x24", "16x16", "64x64", "128x128", "256x256" };
+    static const char *bases[] = {
+        "/usr/share/icons/hicolor",
+        "/usr/share/icons/Papirus",
+        "/usr/share/icons/Adwaita"
+    };
+    char low[96];
+    size_t nlen = strlen(name);
+    if (nlen >= sizeof(low)) nlen = sizeof(low) - 1;
+    for (size_t i = 0; i < nlen; i++) low[i] = (char)tolower((unsigned char)name[i]);
+    low[nlen] = '\0';
+
+    const char *cands[2] = { name, (strcmp(name, low) == 0) ? NULL : low };
+    for (int ci = 0; ci < 2; ci++) {
+        const char *cn = cands[ci];
+        if (!cn) continue;
+        if (home) {
+            for (int si = 0; si < 7; si++) {
+                snprintf(out, cap, "%s/.local/share/icons/hicolor/%s/apps/%s.png", home, sizes[si], cn);
+                if (access(out, R_OK) == 0) return true;
+            }
+        }
+        for (int bi = 0; bi < 3; bi++) {
+            for (int si = 0; si < 7; si++) {
+                snprintf(out, cap, "%s/%s/apps/%s.png", bases[bi], sizes[si], cn);
+                if (access(out, R_OK) == 0) return true;
+            }
+        }
+        snprintf(out, cap, "/usr/share/pixmaps/%s.png", cn);
+        if (access(out, R_OK) == 0) return true;
+        snprintf(out, cap, "/usr/share/pixmaps/%s", cn);
+        if (access(out, R_OK) == 0 && strstr(out, ".png")) return true;
+    }
+    return false;
+}
+
+int32_t wl_icon_load_cstr(const char *name) {
+    if (!name || !name[0]) return -1;
+    int free_slot = -1;
+    for (int i = 0; i < MAX_ICONS; i++) {
+        if (g_icons[i].used) {
+            if (strcmp(g_icons[i].key, name) == 0) return g_icons[i].ok ? i : -1;
+        } else if (free_slot < 0) {
+            free_slot = i;
+        }
+    }
+    if (free_slot < 0) return -1;
+    icon_entry_t *ic = &g_icons[free_slot];
+    ic->used = true;
+    ic->ok = false;
+    snprintf(ic->key, sizeof(ic->key), "%s", name);
+    char path[384];
+    if (try_find_icon_png(name, path, sizeof(path))) {
+        ic->ok = load_png_to_16(path, ic->px);
+    }
+    return ic->ok ? free_slot : -1;
+}
+
+int32_t wl_icon_load(gs_str_t name) {
+    if (!name.data || name.len <= 0) return -1;
+    char buf[96];
+    int64_t n = name.len < 95 ? name.len : 95;
+    memcpy(buf, name.data, (size_t)n);
+    buf[n] = '\0';
+    return wl_icon_load_cstr(buf);
+}
+
+int32_t wl_icon_register_argb_be(const char *key, const uint8_t *argb_be, int32_t w, int32_t h) {
+    if (!key || !key[0] || !argb_be || w <= 0 || h <= 0) return -1;
+    int slot = -1;
+    for (int i = 0; i < MAX_ICONS; i++) {
+        if (g_icons[i].used && strcmp(g_icons[i].key, key) == 0) { slot = i; break; }
+        if (!g_icons[i].used && slot < 0) slot = i;
+    }
+    if (slot < 0) return -1;
+    icon_entry_t *ic = &g_icons[slot];
+    ic->used = true;
+    ic->ok = true;
+    snprintf(ic->key, sizeof(ic->key), "%s", key);
+    box_downscale_rgba(argb_be, w, h, true, ic->px);
+    return slot;
+}
+
+bool wl_draw_icon(int32_t icon_id, int32_t x, int32_t y) {
+    if (icon_id < 0 || icon_id >= MAX_ICONS || !g_icons[icon_id].used || !g_icons[icon_id].ok) return false;
+    if (!g_pix) return false;
+    const uint32_t *src = g_icons[icon_id].px;
+    for (int py = 0; py < ICON_SZ; py++) {
+        int dy = y + py;
+        if (dy < g_cy0 || dy >= g_cy1) continue;
+        for (int px = 0; px < ICON_SZ; px++) {
+            int dx = x + px;
+            if (dx < g_cx0 || dx >= g_cx1) continue;
+            uint32_t sp = src[py * ICON_SZ + px];
+            uint32_t a = sp >> 24;
+            if (a == 0) continue;
+            uint32_t sr = (sp >> 16) & 0xFF;
+            uint32_t sg = (sp >> 8) & 0xFF;
+            uint32_t sb = sp & 0xFF;
+            if (a == 255) {
+                g_pix[dy * g_dw + dx] = 0xFF000000u | (sr << 16) | (sg << 8) | sb;
+            } else {
+                uint32_t dp = g_pix[dy * g_dw + dx];
+                uint32_t dr = (dp >> 16) & 0xFF;
+                uint32_t dg = (dp >> 8) & 0xFF;
+                uint32_t db = dp & 0xFF;
+                uint32_t ia = 255 - a;
+                uint32_t or_ = (sr * a + dr * ia) / 255;
+                uint32_t og  = (sg * a + dg * ia) / 255;
+                uint32_t ob  = (sb * a + db * ia) / 255;
+                g_pix[dy * g_dw + dx] = 0xFF000000u | (or_ << 16) | (og << 8) | ob;
+            }
+        }
+    }
+    return true;
 }

@@ -15,6 +15,7 @@ c_include = [
     "c",
     "c/proto",
     "/usr/include/freetype2",
+    "/usr/include/libpng16",
     "/usr/include/dbus-1.0",
     "/usr/lib/dbus-1.0/include",
 ];
@@ -22,6 +23,7 @@ c_include = [
 c_libs = [
     "wayland-client",
     "freetype",
+    "png16",
     "xkbcommon",
     "dbus-1",
     "m",

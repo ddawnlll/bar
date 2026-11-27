@@ -21,8 +21,8 @@
       </nav>
     </div>
     <p class="lead">
-      A native Wayland desktop panel, activity monitor, and settings utility in one 296 KB binary.
-      Written in Goose and C over <code>wayland-client</code>, <code>freetype2</code>, <code>xkbcommon</code>, and <code>libdbus-1</code>.
+      A native Wayland desktop panel, activity monitor, and settings utility in one 328 KB binary.
+      Written in Goose and C over <code>wayland-client</code>, <code>freetype2</code>, <code>libpng</code>, <code>xkbcommon</code>, and <code>libdbus-1</code>.
     </p>
   </header>
 
@@ -53,9 +53,9 @@
         It does not depend on GTK, Qt, Cairo, or Pango.
       </p>
       <ul>
-        <li><strong>Panel (<code>bar</code>, <code>bar --top</code>):</strong> searchable <code>.desktop</code> launcher, <code>ext-workspace-v1</code> workspaces, <code>wlr-foreign-toplevel-management</code> taskbar, built-in <code>StatusNotifierWatcher</code> system tray with native <code>com.canonical.dbusmenu</code> popups, PipeWire/WirePlumber volume popup, NetworkManager and BlueZ popup, battery status, monthly calendar, and <code>login1</code> power menu.</li>
+        <li><strong>Panel (<code>bar</code>, <code>bar --top</code>):</strong> searchable <code>.desktop</code> launcher with app icons, <code>ext-workspace-v1</code> workspaces, <code>wlr-foreign-toplevel-management</code> taskbar with app icons, built-in <code>StatusNotifierWatcher</code> system tray with SNI icons and native <code>com.canonical.dbusmenu</code> popups, PipeWire/WirePlumber volume popup, NetworkManager and BlueZ popup, battery status, monthly calendar, and <code>login1</code> power menu.</li>
         <li><strong>Activity Monitor (<code>bar monitor</code>):</strong> live CPU and memory graphs, swap, disk and network IO rates, filterable and sortable process table, and <code>SIGTERM</code> / <code>SIGKILL</code> actions.</li>
-        <li><strong>Settings (<code>bar settings</code>):</strong> Display modes and scaling, Audio devices and levels, Network and Bluetooth, Input and keyboard shortcuts, 4 color themes (Tao Dark, Tao Parchment, Sumi Ink, Moss) with <code>swaybg</code> wallpaper selection, and Power actions.</li>
+        <li><strong>Settings (<code>bar settings</code>):</strong> Display modes and scaling, Audio devices and levels, Network and Bluetooth, Input and keyboard shortcuts, Appearance (icons, bar position, height, font size, <code>swaybg</code> wallpaper), Themes (8 pre-defined palettes plus a custom <code>~/.config/bar/themes/</code> editor), and Power actions.</li>
       </ul>
 
       <h3>Compositor Support</h3>
@@ -71,10 +71,10 @@
       <h2>Build and Install</h2>
       <p>
         Requires the <a href="https://github.com/aardappel/goose">Goose</a> compiler, a C compiler, and development headers for
-        <code>wayland-client</code>, <code>freetype2</code>, <code>xkbcommon</code>, and <code>dbus-1</code>.
+        <code>wayland-client</code>, <code>freetype2</code>, <code>libpng</code>, <code>xkbcommon</code>, and <code>dbus-1</code>.
       </p>
       <pre><code># Arch Linux / CachyOS dependencies
-sudo pacman -S wayland freetype2 libxkbcommon dbus
+sudo pacman -S wayland freetype2 libpng libxkbcommon dbus
 
 # Clone, build, and install
 git clone https://github.com/ddawnlll/bar.git

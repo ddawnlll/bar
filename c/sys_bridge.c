@@ -369,6 +369,7 @@ typedef struct {
     char name[96];
     char comment[128];
     char exec[256];
+    char icon[96];
     bool terminal;
 } app_entry_t;
 
@@ -391,7 +392,7 @@ static void scan_desktop_dir(const char *dir) {
         FILE *f = fopen(path, "r");
         if (!f) continue;
         bool in_entry = false, no_disp = false, is_app = false, term = false;
-        char name[96] = "", comment[128] = "", exec_cmd[256] = "";
+        char name[96] = "", comment[128] = "", exec_cmd[256] = "", icon_name[96] = "";
         char line[512];
         while (fgets(line, sizeof(line), f)) {
             char *nl = strpbrk(line, "\r\n");
@@ -407,6 +408,7 @@ static void scan_desktop_dir(const char *dir) {
             else if (strncmp(line, "Name=", 5) == 0 && !name[0]) snprintf(name, sizeof(name), "%s", line + 5);
             else if (strncmp(line, "Comment=", 8) == 0 && !comment[0]) snprintf(comment, sizeof(comment), "%s", line + 8);
             else if (strncmp(line, "Exec=", 5) == 0 && !exec_cmd[0]) snprintf(exec_cmd, sizeof(exec_cmd), "%s", line + 5);
+            else if (strncmp(line, "Icon=", 5) == 0 && !icon_name[0]) snprintf(icon_name, sizeof(icon_name), "%s", line + 5);
         }
         fclose(f);
         if (is_app && !no_disp && name[0] && exec_cmd[0]) {
@@ -419,6 +421,7 @@ static void scan_desktop_dir(const char *dir) {
                 snprintf(ae->name, sizeof(ae->name), "%s", name);
                 snprintf(ae->comment, sizeof(ae->comment), "%s", comment);
                 snprintf(ae->exec, sizeof(ae->exec), "%s", exec_cmd);
+                snprintf(ae->icon, sizeof(ae->icon), "%s", icon_name);
                 ae->terminal = term;
             }
         }
@@ -450,6 +453,77 @@ void sys_app_clear(void) {
 int32_t sys_app_count(void) { return g_app_count; }
 uint64_t sys_app_name(int32_t i) { return (g_apps && i >= 0 && i < g_app_count) ? (uint64_t)(uintptr_t)g_apps[i].name : 0; }
 uint64_t sys_app_comment(int32_t i) { return (g_apps && i >= 0 && i < g_app_count) ? (uint64_t)(uintptr_t)g_apps[i].comment : 0; }
+int32_t sys_app_icon(int32_t i) {
+    if (!g_apps || i < 0 || i >= g_app_count || !g_apps[i].icon[0]) return -1;
+    return wl_icon_load_cstr(g_apps[i].icon);
+}
+
+/* Cached app_id -> icon_id lookup for taskbar windows */
+#define MAX_APPID_MAP 64
+static struct { bool used; char app_id[96]; int32_t icon_id; } g_appid_map[MAX_APPID_MAP];
+
+static bool find_desktop_icon_in_dir(const char *dir, const char *app_id, char *out_icon, size_t cap) {
+    char path[384];
+    /* Fast path: <app_id>.desktop */
+    snprintf(path, sizeof(path), "%s/%s.desktop", dir, app_id);
+    FILE *f = fopen(path, "r");
+    if (!f) {
+        /* Try lowercase */
+        char low[96];
+        size_t n = strlen(app_id); if (n >= sizeof(low)) n = sizeof(low) - 1;
+        for (size_t i = 0; i < n; i++) low[i] = (char)tolower((unsigned char)app_id[i]);
+        low[n] = '\0';
+        snprintf(path, sizeof(path), "%s/%s.desktop", dir, low);
+        f = fopen(path, "r");
+    }
+    if (!f) return false;
+    bool in_entry = false;
+    char line[256];
+    bool found = false;
+    while (fgets(line, sizeof(line), f)) {
+        char *nl = strpbrk(line, "\r\n"); if (nl) *nl = '\0';
+        if (line[0] == '[') { in_entry = (strcmp(line, "[Desktop Entry]") == 0); continue; }
+        if (in_entry && strncmp(line, "Icon=", 5) == 0 && line[5]) {
+            snprintf(out_icon, cap, "%s", line + 5);
+            found = true;
+            break;
+        }
+    }
+    fclose(f);
+    return found;
+}
+
+int32_t sys_icon_for_app_id(gs_str_t app_id) {
+    if (!app_id.data || app_id.len <= 0) return -1;
+    char buf[96];
+    gs_to_cstr(app_id, buf, sizeof(buf));
+    if (!buf[0]) return -1;
+    int free_slot = -1;
+    for (int i = 0; i < MAX_APPID_MAP; i++) {
+        if (g_appid_map[i].used) {
+            if (strcmp(g_appid_map[i].app_id, buf) == 0) return g_appid_map[i].icon_id;
+        } else if (free_slot < 0) free_slot = i;
+    }
+    int32_t id = wl_icon_load_cstr(buf);
+    if (id < 0) {
+        char icon_name[96] = "";
+        const char *home = getenv("HOME");
+        bool ok = false;
+        if (home) {
+            char local[256];
+            snprintf(local, sizeof(local), "%s/.local/share/applications", home);
+            ok = find_desktop_icon_in_dir(local, buf, icon_name, sizeof(icon_name));
+        }
+        if (!ok) ok = find_desktop_icon_in_dir("/usr/share/applications", buf, icon_name, sizeof(icon_name));
+        if (ok && icon_name[0]) id = wl_icon_load_cstr(icon_name);
+    }
+    if (free_slot >= 0) {
+        g_appid_map[free_slot].used = true;
+        snprintf(g_appid_map[free_slot].app_id, sizeof(g_appid_map[free_slot].app_id), "%s", buf);
+        g_appid_map[free_slot].icon_id = id;
+    }
+    return id;
+}
 
 void sys_app_launch(int32_t i) {
     if (!g_apps || i < 0 || i >= g_app_count) return;
@@ -1131,24 +1205,54 @@ void sys_power_action(int32_t action) {
     }
 }
 
-/* ---- Persistent Settings ---- */
-int32_t sys_cfg_read_theme(void) {
+/* ---- Persistent Settings (~/.config/bar/config & ~/.config/bar/themes/) ---- */
+typedef struct {
+    int32_t theme_id;
+    char custom_theme[64];
+    bool icons;
+    int32_t pos;       /* 0=bottom, 1=top */
+    int32_t height;    /* 30..44, default 34 */
+    int32_t font_size; /* 9..12, default 10 */
+} bar_cfg_t;
+
+static void bar_cfg_load(bar_cfg_t *c) {
+    c->theme_id = 0;
+    c->custom_theme[0] = '\0';
+    c->icons = true;
+    c->pos = 0;
+    c->height = 34;
+    c->font_size = 10;
     const char *home = getenv("HOME");
-    if (!home) return 0;
+    if (!home) return;
     char path[256];
     snprintf(path, sizeof(path), "%s/.config/bar/config", home);
     FILE *f = fopen(path, "r");
-    if (!f) return 0;
-    char line[128];
-    int32_t theme = 0;
+    if (!f) return;
+    char line[160];
     while (fgets(line, sizeof(line), f)) {
-        if (sscanf(line, "theme=%d", &theme) == 1) break;
+        char *nl = strpbrk(line, "\r\n"); if (nl) *nl = '\0';
+        if (strncmp(line, "theme=custom:", 13) == 0 && line[13]) {
+            c->theme_id = -1;
+            snprintf(c->custom_theme, sizeof(c->custom_theme), "%s", line + 13);
+        } else if (strncmp(line, "theme=", 6) == 0) {
+            c->theme_id = atoi(line + 6);
+            c->custom_theme[0] = '\0';
+        } else if (strncmp(line, "icons=", 6) == 0) {
+            c->icons = (atoi(line + 6) != 0);
+        } else if (strncmp(line, "position=", 9) == 0) {
+            c->pos = (strcmp(line + 9, "top") == 0) ? 1 : 0;
+        } else if (strncmp(line, "height=", 7) == 0) {
+            int h = atoi(line + 7);
+            if (h >= 26 && h <= 48) c->height = h;
+        } else if (strncmp(line, "font_size=", 10) == 0) {
+            int fs = atoi(line + 10);
+            if (fs >= 8 && fs <= 14) c->font_size = fs;
+        }
     }
     fclose(f);
-    return theme;
 }
 
-void sys_cfg_write_theme(int32_t theme_id) {
+static void bar_cfg_save(const bar_cfg_t *c) {
     const char *home = getenv("HOME");
     if (!home) return;
     char dir[256], path[256];
@@ -1157,10 +1261,178 @@ void sys_cfg_write_theme(int32_t theme_id) {
     snprintf(path, sizeof(path), "%s/config", dir);
     FILE *f = fopen(path, "w");
     if (f) {
-        fprintf(f, "theme=%d\n", theme_id);
+        if (c->custom_theme[0]) fprintf(f, "theme=custom:%s\n", c->custom_theme);
+        else fprintf(f, "theme=%d\n", c->theme_id);
+        fprintf(f, "icons=%d\n", c->icons ? 1 : 0);
+        fprintf(f, "position=%s\n", c->pos ? "top" : "bottom");
+        fprintf(f, "height=%d\n", c->height);
+        fprintf(f, "font_size=%d\n", c->font_size);
         fclose(f);
     }
     run_sync("pkill -USR1 -x bar 2>/dev/null || true");
+}
+
+int32_t sys_cfg_read_theme(void) {
+    bar_cfg_t c; bar_cfg_load(&c);
+    return c.theme_id;
+}
+void sys_cfg_write_theme(int32_t theme_id) {
+    bar_cfg_t c; bar_cfg_load(&c);
+    c.theme_id = theme_id;
+    c.custom_theme[0] = '\0';
+    bar_cfg_save(&c);
+}
+bool sys_cfg_read_icons(void) { bar_cfg_t c; bar_cfg_load(&c); return c.icons; }
+void sys_cfg_write_icons(bool enabled) { bar_cfg_t c; bar_cfg_load(&c); c.icons = enabled; bar_cfg_save(&c); }
+int32_t sys_cfg_read_pos(void) { bar_cfg_t c; bar_cfg_load(&c); return c.pos; }
+void sys_cfg_write_pos(int32_t pos) { bar_cfg_t c; bar_cfg_load(&c); c.pos = pos ? 1 : 0; bar_cfg_save(&c); }
+int32_t sys_cfg_read_height(void) { bar_cfg_t c; bar_cfg_load(&c); return c.height; }
+void sys_cfg_write_height(int32_t h) { bar_cfg_t c; bar_cfg_load(&c); c.height = h; bar_cfg_save(&c); }
+int32_t sys_cfg_read_font_size(void) { bar_cfg_t c; bar_cfg_load(&c); return c.font_size; }
+void sys_cfg_write_font_size(int32_t pt) { bar_cfg_t c; bar_cfg_load(&c); c.font_size = pt; bar_cfg_save(&c); }
+
+/* ---- Custom Themes (~/.config/bar/themes/*.theme) ---- */
+#define MAX_CTHEMES 24
+typedef struct {
+    char name[64];
+    uint32_t cols[15];
+} custom_theme_t;
+
+static custom_theme_t g_cthemes[MAX_CTHEMES];
+static int32_t g_ctheme_count = 0;
+static char g_active_ctheme[64] = "";
+
+static const char *g_theme_keys[15] = {
+    "bg", "bg_alt", "surface", "hover", "border",
+    "fg", "fg_bright", "fg_muted", "accent", "accent_fg",
+    "launcher", "ok", "warn", "err", "info"
+};
+
+static uint32_t parse_hex_color(const char *s, uint32_t fallback) {
+    if (!s) return fallback;
+    while (*s == ' ' || *s == '\t') s++;
+    if (*s == '#') s++;
+    if (strlen(s) < 6) return fallback;
+    unsigned int rgb = 0;
+    if (sscanf(s, "%6x", &rgb) != 1) return fallback;
+    return (rgb << 8) | 0xFFu;
+}
+
+static void init_default_cols(uint32_t cols[15]) {
+    uint32_t def[15] = {
+        0x34312DFF, 0x2B2825FF, 0x3E3A35FF, 0x4B453BFF, 0x534B3DFF,
+        0xDCD7BAFF, 0xF4EADAFF, 0x8B8276FF, 0xC4B28AFF, 0x252320FF,
+        0xD8A657FF, 0xA3B18AFF, 0xD8A657FF, 0xC4746EFF, 0x8BA4B0FF
+    };
+    memcpy(cols, def, sizeof(def));
+}
+
+void sys_theme_scan(void) {
+    g_ctheme_count = 0;
+    bar_cfg_t c; bar_cfg_load(&c);
+    snprintf(g_active_ctheme, sizeof(g_active_ctheme), "%s", c.custom_theme);
+    const char *home = getenv("HOME");
+    if (!home) return;
+    char dir[256];
+    snprintf(dir, sizeof(dir), "%s/.config/bar/themes", home);
+    DIR *d = opendir(dir);
+    if (!d) return;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL && g_ctheme_count < MAX_CTHEMES) {
+        size_t len = strlen(de->d_name);
+        if (len < 7 || strcmp(de->d_name + len - 6, ".theme") != 0) continue;
+        char path[384];
+        snprintf(path, sizeof(path), "%s/%s", dir, de->d_name);
+        FILE *f = fopen(path, "r");
+        if (!f) continue;
+        custom_theme_t *ct = &g_cthemes[g_ctheme_count++];
+        size_t nlen = len - 6;
+        if (nlen >= sizeof(ct->name)) nlen = sizeof(ct->name) - 1;
+        memcpy(ct->name, de->d_name, nlen);
+        ct->name[nlen] = '\0';
+        init_default_cols(ct->cols);
+        char line[128];
+        while (fgets(line, sizeof(line), f)) {
+            char *nl = strpbrk(line, "\r\n"); if (nl) *nl = '\0';
+            char *eq = strchr(line, '=');
+            if (!eq) continue;
+            *eq = '\0';
+            for (int k = 0; k < 15; k++) {
+                if (strcmp(line, g_theme_keys[k]) == 0) {
+                    ct->cols[k] = parse_hex_color(eq + 1, ct->cols[k]);
+                    break;
+                }
+            }
+        }
+        fclose(f);
+    }
+    closedir(d);
+}
+
+int32_t sys_theme_custom_count(void) { return g_ctheme_count; }
+uint64_t sys_theme_custom_name(int32_t i) { return (i >= 0 && i < g_ctheme_count) ? (uint64_t)(uintptr_t)g_cthemes[i].name : 0; }
+uint32_t sys_theme_custom_color(int32_t i, int32_t f) {
+    if (i < 0 || i >= g_ctheme_count || f < 0 || f >= 15) return 0x34312DFF;
+    return g_cthemes[i].cols[f];
+}
+uint64_t sys_theme_active_custom(void) {
+    bar_cfg_t c; bar_cfg_load(&c);
+    snprintf(g_active_ctheme, sizeof(g_active_ctheme), "%s", c.custom_theme);
+    return (uint64_t)(uintptr_t)g_active_ctheme;
+}
+void sys_theme_select_custom(gs_str_t name) {
+    bar_cfg_t c; bar_cfg_load(&c);
+    c.theme_id = -1;
+    gs_to_cstr(name, c.custom_theme, sizeof(c.custom_theme));
+    bar_cfg_save(&c);
+}
+void sys_theme_save_custom(gs_str_t name,
+    uint32_t bg, uint32_t bg_alt, uint32_t surface, uint32_t hover, uint32_t border,
+    uint32_t fg, uint32_t fg_bright, uint32_t fg_muted, uint32_t accent, uint32_t accent_fg,
+    uint32_t launcher, uint32_t ok, uint32_t warn, uint32_t err, uint32_t info) {
+    const char *home = getenv("HOME");
+    if (!home) return;
+    char nbuf[64];
+    gs_to_cstr(name, nbuf, sizeof(nbuf));
+    if (!nbuf[0]) snprintf(nbuf, sizeof(nbuf), "custom");
+    for (int i = 0; nbuf[i]; i++) {
+        if (!isalnum((unsigned char)nbuf[i]) && nbuf[i] != '-' && nbuf[i] != '_') nbuf[i] = '-';
+    }
+    char dir1[256], dir2[256], path[384];
+    snprintf(dir1, sizeof(dir1), "%s/.config/bar", home);
+    mkdir(dir1, 0755);
+    snprintf(dir2, sizeof(dir2), "%s/themes", dir1);
+    mkdir(dir2, 0755);
+    snprintf(path, sizeof(path), "%s/%s.theme", dir2, nbuf);
+    uint32_t cols[15] = { bg, bg_alt, surface, hover, border, fg, fg_bright, fg_muted, accent, accent_fg, launcher, ok, warn, err, info };
+    FILE *f = fopen(path, "w");
+    if (f) {
+        for (int k = 0; k < 15; k++) {
+            fprintf(f, "%s=#%06X\n", g_theme_keys[k], (cols[k] >> 8) & 0xFFFFFFu);
+        }
+        fclose(f);
+    }
+    sys_theme_scan();
+    bar_cfg_t c; bar_cfg_load(&c);
+    c.theme_id = -1;
+    snprintf(c.custom_theme, sizeof(c.custom_theme), "%s", nbuf);
+    bar_cfg_save(&c);
+}
+void sys_theme_delete_custom(gs_str_t name) {
+    const char *home = getenv("HOME");
+    if (!home) return;
+    char nbuf[64], path[384];
+    gs_to_cstr(name, nbuf, sizeof(nbuf));
+    if (!nbuf[0]) return;
+    snprintf(path, sizeof(path), "%s/.config/bar/themes/%s.theme", home, nbuf);
+    unlink(path);
+    bar_cfg_t c; bar_cfg_load(&c);
+    if (strcmp(c.custom_theme, nbuf) == 0) {
+        c.theme_id = 0;
+        c.custom_theme[0] = '\0';
+        bar_cfg_save(&c);
+    }
+    sys_theme_scan();
 }
 
 static char *read_whole_file(const char *path, size_t *out_len) {
@@ -1518,6 +1790,7 @@ typedef struct {
     char path[128];
     char menu_path[128];
     char label[64];
+    int32_t icon_id;
 } tray_item_t;
 
 #define MAX_TMENU 32
@@ -1570,6 +1843,59 @@ static void sni_get_str_prop(const char *svc, const char *path, const char *prop
     dbus_message_unref(rep);
 }
 
+static int32_t sni_load_icon_pixmap(const char *svc, const char *path, const char *key) {
+    if (!g_sdbus) return -1;
+    const char *iface = "org.kde.StatusNotifierItem";
+    const char *prop = "IconPixmap";
+    DBusMessage *msg = dbus_message_new_method_call(svc, path, "org.freedesktop.DBus.Properties", "Get");
+    if (!msg) return -1;
+    dbus_message_append_args(msg, DBUS_TYPE_STRING, &iface, DBUS_TYPE_STRING, &prop, DBUS_TYPE_INVALID);
+    DBusError err; dbus_error_init(&err);
+    DBusMessage *rep = dbus_connection_send_with_reply_and_block(g_sdbus, msg, 180, &err);
+    dbus_message_unref(msg);
+    dbus_error_free(&err);
+    if (!rep) return -1;
+
+    int32_t icon_id = -1;
+    DBusMessageIter it, var, arr;
+    if (dbus_message_iter_init(rep, &it) && dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_VARIANT) {
+        dbus_message_iter_recurse(&it, &var);
+        if (dbus_message_iter_get_arg_type(&var) == DBUS_TYPE_ARRAY) {
+            dbus_message_iter_recurse(&var, &arr);
+            int best_w = 0, best_h = 0;
+            const uint8_t *best_data = NULL;
+            while (dbus_message_iter_get_arg_type(&arr) == DBUS_TYPE_STRUCT) {
+                DBusMessageIter st, bytes;
+                dbus_message_iter_recurse(&arr, &st);
+                dbus_int32_t pw = 0, ph = 0;
+                if (dbus_message_iter_get_arg_type(&st) == DBUS_TYPE_INT32) {
+                    dbus_message_iter_get_basic(&st, &pw);
+                    if (dbus_message_iter_next(&st) && dbus_message_iter_get_arg_type(&st) == DBUS_TYPE_INT32) {
+                        dbus_message_iter_get_basic(&st, &ph);
+                        if (dbus_message_iter_next(&st) && dbus_message_iter_get_arg_type(&st) == DBUS_TYPE_ARRAY) {
+                            dbus_message_iter_recurse(&st, &bytes);
+                            const uint8_t *raw = NULL;
+                            int nbytes = 0;
+                            dbus_message_iter_get_fixed_array(&bytes, &raw, &nbytes);
+                            if (raw && pw > 0 && ph > 0 && nbytes == pw * ph * 4) {
+                                if (!best_data || (pw >= 16 && (best_w < 16 || pw < best_w))) {
+                                    best_w = pw; best_h = ph; best_data = raw;
+                                }
+                            }
+                        }
+                    }
+                }
+                dbus_message_iter_next(&arr);
+            }
+            if (best_data) {
+                icon_id = wl_icon_register_argb_be(key, best_data, best_w, best_h);
+            }
+        }
+    }
+    dbus_message_unref(rep);
+    return icon_id;
+}
+
 static void tray_register_item(const char *sender, const char *arg) {
     char svc[128] = "", path[128] = "/StatusNotifierItem";
     if (arg && arg[0] == '/') {
@@ -1620,6 +1946,24 @@ static void tray_register_item(const char *sender, const char *arg) {
     /* Capitalize first letter */
     if (lbl[0] >= 'a' && lbl[0] <= 'z') lbl[0] = (char)(lbl[0] - 32);
     snprintf(ti->label, sizeof(ti->label), "%s", lbl);
+
+    /* Load tray icon: IconName PNG -> IconPixmap ARGB -> label PNG */
+    ti->icon_id = -1;
+    char iname[96] = "", ipath[160] = "";
+    sni_get_str_prop(svc, path, "IconName", iname, sizeof(iname));
+    sni_get_str_prop(svc, path, "IconThemePath", ipath, sizeof(ipath));
+    if (ipath[0] && iname[0]) {
+        char fullp[280];
+        snprintf(fullp, sizeof(fullp), "%s/%s.png", ipath, iname);
+        ti->icon_id = wl_icon_load_cstr(fullp);
+    }
+    if (ti->icon_id < 0 && iname[0]) ti->icon_id = wl_icon_load_cstr(iname);
+    if (ti->icon_id < 0) {
+        char pkey[96];
+        snprintf(pkey, sizeof(pkey), "sni:%s", lbl);
+        ti->icon_id = sni_load_icon_pixmap(svc, path, pkey);
+    }
+    if (ti->icon_id < 0) ti->icon_id = wl_icon_load_cstr(lbl);
     g_tray_dirty = true;
 
     /* Emit StatusNotifierItemRegistered signal */
@@ -1877,6 +2221,11 @@ int32_t sys_tray_count(void) {
 uint64_t sys_tray_label(int32_t idx) {
     tray_item_t *ti = get_nth_tray(idx);
     return ti ? (uint64_t)(uintptr_t)ti->label : 0;
+}
+
+int32_t sys_tray_icon(int32_t idx) {
+    tray_item_t *ti = get_nth_tray(idx);
+    return ti ? ti->icon_id : -1;
 }
 
 void sys_tray_click(int32_t idx, int32_t x, int32_t y, int32_t btn) {

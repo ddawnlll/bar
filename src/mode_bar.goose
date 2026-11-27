@@ -27,6 +27,8 @@ struct BarState {
     th: theme::Theme,
     theme_id: i32,
     bar_h: i32,
+    show_icons: bool,
+    font_size: i32,
     hover_x: i32,
     hover_y: i32,
     hover_hit: i32,
@@ -276,8 +278,10 @@ fn draw_bar(st: BarState&) {
         while ti >= 0 {
             if ti < 32 {
                 let tlbl = bridge::cstr(bridge::sys_tray_label(ti));
-                var tw = bridge::wl_measure_text(tlbl, 0, 10, false) + 22;
-                if tw > 110 { tw = 110; }
+                let tic = if st.show_icons { bridge::sys_tray_icon(ti) } else { -1 };
+                let pad_ic: i32 = if tic >= 0 { 28 } else { 22 };
+                var tw = bridge::wl_measure_text(tlbl, 0, st.font_size, false) + pad_ic;
+                if tw > 120 { tw = 120; }
                 rx -= tw;
                 tray_xs[ti] = rx;
                 tray_ws[ti] = tw;
@@ -332,7 +336,17 @@ fn draw_bar(st: BarState&) {
             } else {
                 format(lbl, "Window");
             }
-            bridge::wl_draw_text(lbl, tx + 8, text_y, draw_w - 16, 0, 10, active, 0);
+            var text_x = tx + 8;
+            var text_w = draw_w - 16;
+            if st.show_icons && app_id.len > 0 && draw_w >= 44 {
+                let ic = bridge::sys_icon_for_app_id(app_id);
+                if ic >= 0 {
+                    bridge::wl_draw_icon(ic, tx + 6, pad_y + (btn_h - 16) / 2);
+                    text_x = tx + 26;
+                    text_w = draw_w - 32;
+                }
+            }
+            bridge::wl_draw_text(lbl, text_x, text_y, text_w, 0, st.font_size, active, 0);
             st.hits.push(HitBox { x: tx, y: pad_y, w: draw_w, h: btn_h, kind: 3, index: i });
             tx += draw_w + 4;
         }
@@ -348,12 +362,21 @@ fn draw_bar(st: BarState&) {
             let thov = util::in_rect(st.hover_x, st.hover_y, tx, pad_y, tw, btn_h);
             bridge::wl_set_color(if thov { th.hover } else { th.surface });
             bridge::wl_fill_rounded(tx, pad_y, tw, btn_h, 2);
-            // Small sage dot indicating background tray app
-            bridge::wl_set_color(th.ok);
-            bridge::wl_fill_rounded(tx + 7, pad_y + (btn_h - 6) / 2, 6, 6, 3);
+            let tic = if st.show_icons { bridge::sys_tray_icon(ti) } else { -1 };
+            var t_tx = tx + 17;
+            var t_tw = tw - 22;
+            if tic >= 0 {
+                bridge::wl_draw_icon(tic, tx + 5, pad_y + (btn_h - 16) / 2);
+                t_tx = tx + 24;
+                t_tw = tw - 28;
+            } else {
+                // Small sage dot indicating background tray app
+                bridge::wl_set_color(th.ok);
+                bridge::wl_fill_rounded(tx + 7, pad_y + (btn_h - 6) / 2, 6, 6, 3);
+            }
             let tlbl = bridge::cstr(bridge::sys_tray_label(ti));
             bridge::wl_set_color(if thov { th.fg_bright } else { th.fg });
-            bridge::wl_draw_text(tlbl, tx + 17, text_y, tw - 22, 0, 10, false, 0);
+            bridge::wl_draw_text(tlbl, t_tx, text_y, t_tw, 0, st.font_size, false, 0);
             st.hits.push(HitBox { x: tx, y: pad_y, w: tw, h: btn_h, kind: 11, index: ti });
         }
         if tray_div_x > 0 {
@@ -487,7 +510,17 @@ fn draw_popup_launcher(st: BarState&, w: i32, h: i32) {
             bridge::wl_set_color(th.fg);
         }
         let name = bridge::cstr(bridge::sys_app_name(app_i));
-        bridge::wl_draw_text(name, 18, y + 7, w - 36, 0, 10, idx == st.launch_sel, 0);
+        var ax: i32 = 18;
+        var aw: i32 = w - 36;
+        if st.show_icons {
+            let aic = bridge::sys_app_icon(app_i);
+            if aic >= 0 {
+                bridge::wl_draw_icon(aic, 16, y + 7);
+                ax = 38;
+                aw = w - 54;
+            }
+        }
+        bridge::wl_draw_text(name, ax, y + 7, aw, 0, st.font_size, idx == st.launch_sel, 0);
         y += 32;
     }
     if matches.len == 0 {
@@ -1091,8 +1124,11 @@ fn run(edge_top: i32) {
 
     var st = default<BarState>();
     st.theme_id = bridge::sys_cfg_read_theme();
-    st.th = theme::get_theme(st.theme_id);
-    st.bar_h = 34;
+    st.th = theme::load_active_theme();
+    st.bar_h = bridge::sys_cfg_read_height();
+    st.show_icons = bridge::sys_cfg_read_icons();
+    st.font_size = bridge::sys_cfg_read_font_size();
+    let cfg_top = if edge_top != 0 { 1 } else { bridge::sys_cfg_read_pos() };
     st.hover_x = -1;
     st.hover_y = -1;
     st.hover_hit = -1;
@@ -1110,7 +1146,7 @@ fn run(edge_top: i32) {
     st.last_min = st.time.min;
     st.last_mem_pct = st.mem.used_pct;
 
-    if !bridge::wl_create_bar(st.bar_h, edge_top) {
+    if !bridge::wl_create_bar(st.bar_h, cfg_top) {
         print("bar: failed to create layer-shell surface");
         bridge::sys_dbus_shutdown();
         bridge::wl_shutdown();
@@ -1137,7 +1173,9 @@ fn run(edge_top: i32) {
             draw_bar(st);
         } else if ev.kind == bridge::EV_SIGNAL {
             st.theme_id = bridge::sys_cfg_read_theme();
-            st.th = theme::get_theme(st.theme_id);
+            st.th = theme::load_active_theme();
+            st.show_icons = bridge::sys_cfg_read_icons();
+            st.font_size = bridge::sys_cfg_read_font_size();
             draw_bar(st);
             if st.popup != POP_NONE { draw_popup(st); }
         } else if ev.kind == bridge::EV_SIGUSR2 {

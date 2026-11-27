@@ -131,6 +131,8 @@ extern fn wl_clip(x: i32, y: i32, w: i32, h: i32);
 extern fn wl_unclip();
 extern fn wl_draw_text(text: const u8[:], x: i32, y: i32, max_w: i32, mono: i32, size_pt: i32, bold: bool, align: i32);
 extern fn wl_measure_text(text: const u8[:], mono: i32, size_pt: i32, bold: bool) -> i32;
+extern fn wl_icon_load(name: const u8[:]) -> i32;
+extern fn wl_draw_icon(icon_id: i32, x: i32, y: i32) -> bool;
 
 // Foreign toplevels
 extern fn wl_toplevel_count() -> i32;
@@ -185,6 +187,8 @@ extern fn sys_app_clear();
 extern fn sys_app_count() -> i32;
 extern fn sys_app_name(idx: i32) -> u64;
 extern fn sys_app_comment(idx: i32) -> u64;
+extern fn sys_app_icon(idx: i32) -> i32;
+extern fn sys_icon_for_app_id(app_id: const u8[:]) -> i32;
 extern fn sys_app_launch(idx: i32);
 extern fn sys_spawn_cmd(cmd: const u8[:]);
 extern fn sys_spawn_self(arg: const u8[:]);
@@ -247,6 +251,27 @@ extern fn sys_power_action(action: i32);
 // Persistent Settings
 extern fn sys_cfg_read_theme() -> i32;
 extern fn sys_cfg_write_theme(theme_id: i32);
+extern fn sys_cfg_read_icons() -> bool;
+extern fn sys_cfg_write_icons(enabled: bool);
+extern fn sys_cfg_read_pos() -> i32;
+extern fn sys_cfg_write_pos(pos: i32);
+extern fn sys_cfg_read_height() -> i32;
+extern fn sys_cfg_write_height(h: i32);
+extern fn sys_cfg_read_font_size() -> i32;
+extern fn sys_cfg_write_font_size(pt: i32);
+
+// Custom themes (~/.config/bar/themes/*.theme)
+extern fn sys_theme_scan();
+extern fn sys_theme_custom_count() -> i32;
+extern fn sys_theme_custom_name(idx: i32) -> u64;
+extern fn sys_theme_custom_color(idx: i32, field: i32) -> u32;
+extern fn sys_theme_active_custom() -> u64;
+extern fn sys_theme_select_custom(name: const u8[:]);
+extern fn sys_theme_save_custom(name: const u8[:],
+    bg: u32, bg_alt: u32, surface: u32, hover: u32, border: u32,
+    fg: u32, fg_bright: u32, fg_muted: u32, accent: u32, accent_fg: u32,
+    launcher: u32, ok: u32, warn: u32, err: u32, info: u32);
+extern fn sys_theme_delete_custom(name: const u8[:]);
 extern fn sys_cfg_read_mouse_speed() -> f64;
 extern fn sys_cfg_read_mouse_accel() -> i32;
 extern fn sys_cfg_write_mouse(speed: f64, accel: i32);
@@ -271,6 +296,7 @@ extern fn sys_tray_shutdown();
 extern fn sys_tray_dispatch() -> bool;
 extern fn sys_tray_count() -> i32;
 extern fn sys_tray_label(idx: i32) -> u64;
+extern fn sys_tray_icon(idx: i32) -> i32;
 extern fn sys_tray_click(idx: i32, x: i32, y: i32, btn: i32);
 extern fn sys_tray_menu_load(tray_idx: i32) -> i32;
 extern fn sys_tray_menu_count() -> i32;

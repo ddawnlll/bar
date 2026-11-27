@@ -71,6 +71,8 @@ void sys_app_clear(void);
 int32_t sys_app_count(void);
 uint64_t sys_app_name(int32_t idx);
 uint64_t sys_app_comment(int32_t idx);
+int32_t sys_app_icon(int32_t idx);
+int32_t sys_icon_for_app_id(gs_str_t app_id);
 void sys_app_launch(int32_t idx);
 void sys_spawn_cmd(gs_str_t cmd);
 void sys_spawn_self(gs_str_t arg);
@@ -136,6 +138,27 @@ void sys_power_action(int32_t action); /* 0=lock, 1=logout, 2=suspend, 3=reboot,
 /* Persistent Settings */
 int32_t sys_cfg_read_theme(void);
 void sys_cfg_write_theme(int32_t theme_id);
+bool sys_cfg_read_icons(void);
+void sys_cfg_write_icons(bool enabled);
+int32_t sys_cfg_read_pos(void);
+void sys_cfg_write_pos(int32_t pos);
+int32_t sys_cfg_read_height(void);
+void sys_cfg_write_height(int32_t h);
+int32_t sys_cfg_read_font_size(void);
+void sys_cfg_write_font_size(int32_t pt);
+
+/* Custom themes (~/.config/bar/themes/*.theme) */
+void sys_theme_scan(void);
+int32_t sys_theme_custom_count(void);
+uint64_t sys_theme_custom_name(int32_t idx);
+uint32_t sys_theme_custom_color(int32_t idx, int32_t field);
+uint64_t sys_theme_active_custom(void);
+void sys_theme_select_custom(gs_str_t name);
+void sys_theme_save_custom(gs_str_t name,
+    uint32_t bg, uint32_t bg_alt, uint32_t surface, uint32_t hover, uint32_t border,
+    uint32_t fg, uint32_t fg_bright, uint32_t fg_muted, uint32_t accent, uint32_t accent_fg,
+    uint32_t launcher, uint32_t ok, uint32_t warn, uint32_t err, uint32_t info);
+void sys_theme_delete_custom(gs_str_t name);
 double sys_cfg_read_mouse_speed(void);
 int32_t sys_cfg_read_mouse_accel(void); /* 0=adaptive, 1=flat */
 void sys_cfg_write_mouse(double speed, int32_t accel);
@@ -160,6 +183,7 @@ void sys_tray_shutdown(void);
 bool sys_tray_dispatch(void);
 int32_t sys_tray_count(void);
 uint64_t sys_tray_label(int32_t idx);
+int32_t sys_tray_icon(int32_t idx);
 void sys_tray_click(int32_t idx, int32_t x, int32_t y, int32_t btn);
 int32_t sys_tray_menu_load(int32_t tray_idx);
 int32_t sys_tray_menu_count(void);

@@ -272,7 +272,7 @@ fn run() {
     }
 
     var st = default<MonState>();
-    st.th = theme::get_theme(bridge::sys_cfg_read_theme());
+    st.th = theme::load_active_theme();
     st.sort_col = 2; // CPU descending
     st.sort_desc = true;
     st.hover_x = -1;
@@ -292,7 +292,7 @@ fn run() {
         } else if ev.kind == bridge::EV_REDRAW {
             draw_monitor(st);
         } else if ev.kind == bridge::EV_SIGNAL {
-            st.th = theme::get_theme(bridge::sys_cfg_read_theme());
+            st.th = theme::load_active_theme();
             draw_monitor(st);
         } else if ev.kind == bridge::EV_TIMER {
             sample_all(st);

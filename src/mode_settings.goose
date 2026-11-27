@@ -7,7 +7,7 @@ import src.util;
 struct SetState {
     th: theme::Theme,
     theme_id: i32,
-    tab: i32, // 0=Display, 1=Audio, 2=Network, 3=Input, 4=Appearance, 5=Power
+    tab: i32, // 0=Display, 1=Audio, 2=Network, 3=Input, 4=Appearance, 5=Themes, 6=Power
     hover_x: i32,
     hover_y: i32,
     hover_zone: i32,
@@ -20,9 +20,71 @@ struct SetState {
     mouse_speed: f64,
     mouse_accel: i32, // 0=adaptive, 1=flat
     xkb_idx: i32,
+    // Appearance
+    show_icons: bool,
+    bar_pos: i32,
+    bar_h: i32,
+    font_size: i32,
+    // Custom Theme Editor
+    editing_theme: bool,
+    edit_field: i32, // 0=name, 1..6=hex colors (bg, surface, border, fg, accent, launcher)
+    edit_name: u8[..128],
+    edit_hex0: u8[..128], // bg
+    edit_hex1: u8[..128], // surface
+    edit_hex2: u8[..128], // border
+    edit_hex3: u8[..128], // fg
+    edit_hex4: u8[..128], // accent
+    edit_hex5: u8[..128], // launcher
+    edit_base: theme::Theme,
     // Status banner
     status: u8[..128],
     bat: bridge::SysBat,
+}
+
+fn hex_digit(v: u32) -> u8 {
+    let n = v & 0xF;
+    if n < 10 { return (48 + n) as! u8; }
+    return (55 + n) as! u8;
+}
+
+fn color_to_hex(c: u32, out: u8[..128]&) {
+    out.clear();
+    let rgb = (c >> 8) & 0xFFFFFF;
+    out.push(hex_digit(rgb >> 20));
+    out.push(hex_digit(rgb >> 16));
+    out.push(hex_digit(rgb >> 12));
+    out.push(hex_digit(rgb >> 8));
+    out.push(hex_digit(rgb >> 4));
+    out.push(hex_digit(rgb));
+}
+
+fn parse_hex_u32(s: const u8[:], fallback: u32) -> u32 {
+    if s.len < 6 { return fallback; }
+    var v: u32 = 0;
+    for i in 0..6 {
+        let ch = s[i];
+        var d: u32 = 0;
+        if ch >= 48 && ch <= 57 { d = ch - 48; }
+        else if ch >= 65 && ch <= 70 { d = ch - 55; }
+        else if ch >= 97 && ch <= 102 { d = ch - 87; }
+        else { return fallback; }
+        v = (v << 4) | d;
+    }
+    return (v << 8) | 0xFF;
+}
+
+fn start_theme_editor(st: SetState&, base: theme::Theme, name: const u8[:]) {
+    st.editing_theme = true;
+    st.edit_field = 0;
+    st.edit_base = base;
+    st.edit_name.clear();
+    format(st.edit_name, name);
+    color_to_hex(base.bg, st.edit_hex0);
+    color_to_hex(base.surface, st.edit_hex1);
+    color_to_hex(base.border, st.edit_hex2);
+    color_to_hex(base.fg, st.edit_hex3);
+    color_to_hex(base.accent, st.edit_hex4);
+    color_to_hex(base.launcher, st.edit_hex5);
 }
 
 fn scale_val(idx: i32) -> f64 {
@@ -310,26 +372,44 @@ fn draw_tab_input(st: SetState&, ox: i32, cw: i32) {
 fn draw_tab_appearance(st: SetState&, ox: i32, cw: i32) {
     let th = st.th;
     bridge::wl_set_color(th.fg_bright);
-    bridge::wl_draw_text("Appearance, Color Theme & Wallpaper", ox, 18, cw, 0, 12, true, 0);
+    bridge::wl_draw_text("Appearance & Layout", ox, 18, cw, 0, 12, true, 0);
 
+    // App Icons
     bridge::wl_set_color(th.fg);
-    bridge::wl_draw_text("Color Theme (persisted & applied live to bar):", ox, 52, cw, 0, 10, false, 0);
-    for ti: i32 in 0..4 {
-        let tx = ox + (ti % 2) * (cw / 2 + 4);
-        let ty = 78 + (ti / 2) * 34;
-        draw_btn(th, tx, ty, cw / 2 - 4, 28, theme::theme_name(ti), ti == st.theme_id, st.hover_x, st.hover_y);
-    }
+    bridge::wl_draw_text("App Icons:", ox, 56, 120, 0, 10, false, 0);
+    draw_btn(th, ox + 124, 50, 110, 26, "Show Icons", st.show_icons, st.hover_x, st.hover_y);
+    draw_btn(th, ox + 242, 50, 110, 26, "Text Only", !st.show_icons, st.hover_x, st.hover_y);
+
+    // Bar Position
+    bridge::wl_set_color(th.fg);
+    bridge::wl_draw_text("Bar Position:", ox, 92, 120, 0, 10, false, 0);
+    draw_btn(th, ox + 124, 86, 110, 26, "Bottom", st.bar_pos == 0, st.hover_x, st.hover_y);
+    draw_btn(th, ox + 242, 86, 110, 26, "Top", st.bar_pos == 1, st.hover_x, st.hover_y);
+
+    // Bar Height
+    bridge::wl_set_color(th.fg);
+    bridge::wl_draw_text("Bar Height:", ox, 128, 120, 0, 10, false, 0);
+    draw_btn(th, ox + 124, 122, 74, 26, "30 px", st.bar_h == 30, st.hover_x, st.hover_y);
+    draw_btn(th, ox + 204, 122, 74, 26, "34 px", st.bar_h == 34, st.hover_x, st.hover_y);
+    draw_btn(th, ox + 284, 122, 74, 26, "38 px", st.bar_h == 38, st.hover_x, st.hover_y);
+
+    // Font Size
+    bridge::wl_set_color(th.fg);
+    bridge::wl_draw_text("Font Size:", ox, 164, 120, 0, 10, false, 0);
+    draw_btn(th, ox + 124, 158, 74, 26, "9 pt", st.font_size == 9, st.hover_x, st.hover_y);
+    draw_btn(th, ox + 204, 158, 74, 26, "10 pt", st.font_size == 10, st.hover_x, st.hover_y);
+    draw_btn(th, ox + 284, 158, 74, 26, "11 pt", st.font_size == 11, st.hover_x, st.hover_y);
 
     bridge::wl_set_color(th.border);
-    bridge::wl_fill_rect(ox, 160, cw, 1);
+    bridge::wl_fill_rect(ox, 198, cw, 1);
     bridge::wl_set_color(th.fg);
-    bridge::wl_draw_text("Wallpaper (applied via swaybg & saved to autostart):", ox, 174, cw, 0, 10, false, 0);
+    bridge::wl_draw_text("Wallpaper (applied via swaybg & saved to autostart):", ox, 210, cw, 0, 10, false, 0);
 
     let cur_wp = bridge::cstr(bridge::sys_wall_current());
     let wn = bridge::sys_wall_count();
-    var y: i32 = 204;
+    var y: i32 = 238;
     for i in 0..wn {
-        if i >= 8 { break; }
+        if i >= 9 { break; }
         let nm = bridge::cstr(bridge::sys_wall_name(i));
         let wp = bridge::cstr(bridge::sys_wall_path(i));
         draw_btn(th, ox, y, cw, 26, nm, wp == cur_wp, st.hover_x, st.hover_y);
@@ -337,7 +417,126 @@ fn draw_tab_appearance(st: SetState&, ox: i32, cw: i32) {
     }
     if wn == 0 {
         bridge::wl_set_color(th.fg_muted);
-        bridge::wl_draw_text("No wallpapers found in ~/.local/share/wallpapers", ox, 208, cw, 0, 10, false, 0);
+        bridge::wl_draw_text("No wallpapers found in ~/.local/share/wallpapers", ox, 242, cw, 0, 10, false, 0);
+    }
+}
+
+fn draw_theme_card(th: theme::Theme, p: theme::Theme, x: i32, y: i32, w: i32, h: i32, name: const u8[:], active: bool, hx: i32, hy: i32) {
+    let hov = util::in_rect(hx, hy, x, y, w, h);
+    if active {
+        bridge::wl_set_color(th.accent);
+        bridge::wl_fill_rounded(x, y, w, h, 2);
+        bridge::wl_set_color(th.accent_fg);
+    } else {
+        bridge::wl_set_color(if hov { th.hover } else { th.surface });
+        bridge::wl_fill_rounded(x, y, w, h, 2);
+        bridge::wl_set_color(th.fg);
+    }
+    // 4 color swatches on the left
+    let sy = y + (h - 12) / 2;
+    bridge::wl_set_color(p.bg);       bridge::wl_fill_rect(x + 8,  sy, 10, 12);
+    bridge::wl_set_color(p.surface);  bridge::wl_fill_rect(x + 18, sy, 10, 12);
+    bridge::wl_set_color(p.accent);   bridge::wl_fill_rect(x + 28, sy, 10, 12);
+    bridge::wl_set_color(p.launcher); bridge::wl_fill_rect(x + 38, sy, 10, 12);
+    bridge::wl_set_color(th.border);
+    bridge::wl_stroke_rect(x + 8, sy, 40, 12, 1.0);
+
+    bridge::wl_set_color(if active { th.accent_fg } else { th.fg });
+    bridge::wl_draw_text(name, x + 56, y + (h - 14) / 2, w - 64, 0, 9, active, 0);
+}
+
+fn draw_hex_field(th: theme::Theme, x: i32, y: i32, w: i32, lbl: const u8[:], val: const u8[:], col: u32, focused: bool) {
+    bridge::wl_set_color(th.fg_muted);
+    bridge::wl_draw_text(lbl, x, y + 6, 84, 0, 9, false, 0);
+    // Swatch
+    bridge::wl_set_color(col);
+    bridge::wl_fill_rect(x + 86, y + 4, 20, 18);
+    bridge::wl_set_color(th.border);
+    bridge::wl_stroke_rect(x + 86, y + 4, 20, 18, 1.0);
+    // Input box
+    bridge::wl_set_color(th.bg_alt);
+    bridge::wl_fill_rounded(x + 112, y, w - 112, 26, 2);
+    bridge::wl_set_color(if focused { th.accent } else { th.border });
+    bridge::wl_stroke_rect(x + 112, y, w - 112, 26, 1.0);
+    var txt: u8[>..] = [];
+    if focused { format(txt, "#", val, "_"); } else { format(txt, "#", val); }
+    bridge::wl_set_color(th.fg_bright);
+    bridge::wl_draw_text(txt, x + 120, y + 6, w - 124, 1, 9, false, 0);
+}
+
+fn draw_tab_themes(st: SetState&, ox: i32, cw: i32) {
+    let th = st.th;
+    bridge::wl_set_color(th.fg_bright);
+    bridge::wl_draw_text("Themes", ox, 18, cw, 0, 12, true, 0);
+
+    // Pre-defined themes (8 presets in 2x4 grid)
+    bridge::wl_set_color(th.fg);
+    bridge::wl_draw_text("Pre-defined Themes:", ox, 48, cw, 0, 10, false, 0);
+    let col_w = (cw - 8) / 2;
+    for ti: i32 in 0..theme::PRESET_COUNT {
+        let tx = ox + (ti % 2) * (col_w + 8);
+        let ty = 72 + (ti / 2) * 34;
+        let pt = theme::get_theme(ti);
+        draw_theme_card(th, pt, tx, ty, col_w, 28, theme::theme_name(ti), st.theme_id == ti, st.hover_x, st.hover_y);
+    }
+
+    bridge::wl_set_color(th.border);
+    bridge::wl_fill_rect(ox, 214, cw, 1);
+
+    // Custom themes section
+    bridge::wl_set_color(th.fg);
+    bridge::wl_draw_text("Your Themes (~/.config/bar/themes/):", ox, 226, cw - 120, 0, 10, false, 0);
+    draw_btn(th, ox + cw - 112, 222, 112, 24, if st.editing_theme { "Cancel" } else { "+ New Theme" }, st.editing_theme, st.hover_x, st.hover_y);
+
+    if st.editing_theme {
+        // Name field
+        bridge::wl_set_color(th.fg_muted);
+        bridge::wl_draw_text("Theme Name:", ox, 264, 96, 0, 9, false, 0);
+        bridge::wl_set_color(th.bg_alt);
+        bridge::wl_fill_rounded(ox + 98, 258, cw - 98, 26, 2);
+        bridge::wl_set_color(if st.edit_field == 0 { th.accent } else { th.border });
+        bridge::wl_stroke_rect(ox + 98, 258, cw - 98, 26, 1.0);
+        var ntxt: u8[>..] = [];
+        if st.edit_field == 0 { format(ntxt, st.edit_name, "_"); } else { format(ntxt, st.edit_name); }
+        bridge::wl_set_color(th.fg_bright);
+        bridge::wl_draw_text(ntxt, ox + 106, 264, cw - 114, 1, 9, false, 0);
+
+        // 6 hex color fields (2 columns x 3 rows)
+        let c0 = parse_hex_u32(st.edit_hex0, st.edit_base.bg);
+        let c1 = parse_hex_u32(st.edit_hex1, st.edit_base.surface);
+        let c2 = parse_hex_u32(st.edit_hex2, st.edit_base.border);
+        let c3 = parse_hex_u32(st.edit_hex3, st.edit_base.fg);
+        let c4 = parse_hex_u32(st.edit_hex4, st.edit_base.accent);
+        let c5 = parse_hex_u32(st.edit_hex5, st.edit_base.launcher);
+
+        draw_hex_field(th, ox,             296, col_w, "Background", st.edit_hex0, c0, st.edit_field == 1);
+        draw_hex_field(th, ox + col_w + 8, 296, col_w, "Surface",    st.edit_hex1, c1, st.edit_field == 2);
+        draw_hex_field(th, ox,             330, col_w, "Border",     st.edit_hex2, c2, st.edit_field == 3);
+        draw_hex_field(th, ox + col_w + 8, 330, col_w, "Text",       st.edit_hex3, c3, st.edit_field == 4);
+        draw_hex_field(th, ox,             364, col_w, "Accent",     st.edit_hex4, c4, st.edit_field == 5);
+        draw_hex_field(th, ox + col_w + 8, 364, col_w, "Highlight",  st.edit_hex5, c5, st.edit_field == 6);
+
+        draw_btn(th, ox, 408, 160, 30, "Save & Apply Theme", true, st.hover_x, st.hover_y);
+        bridge::wl_set_color(th.fg_muted);
+        bridge::wl_draw_text("Click a field and type 6-digit hex (RRGGBB).", ox + 172, 416, cw - 172, 0, 9, false, 0);
+    } else {
+        let cn = bridge::sys_theme_custom_count();
+        let act = bridge::cstr(bridge::sys_theme_active_custom());
+        var y: i32 = 258;
+        for i: i32 in 0..cn {
+            if i >= 7 { break; }
+            let nm = bridge::cstr(bridge::sys_theme_custom_name(i));
+            let ct = theme::get_custom_theme(i);
+            let is_act = (st.theme_id < 0 && nm == act);
+            draw_theme_card(th, ct, ox, y, cw - 116, 28, nm, is_act, st.hover_x, st.hover_y);
+            draw_btn(th, ox + cw - 110, y, 52, 28, "Edit", false, st.hover_x, st.hover_y);
+            draw_btn(th, ox + cw - 52,  y, 52, 28, "Del",  false, st.hover_x, st.hover_y);
+            y += 34;
+        }
+        if cn == 0 {
+            bridge::wl_set_color(th.fg_muted);
+            bridge::wl_draw_text("No custom themes yet. Click '+ New Theme' to create one.", ox, 266, cw, 0, 10, false, 0);
+        }
     }
 }
 
@@ -383,9 +582,9 @@ fn draw_settings(st: SetState&) {
     bridge::wl_set_color(th.launcher);
     bridge::wl_draw_text("Settings", 16, 16, sb_w - 24, 1, 11, true, 0);
 
-    let tabs = ["Display", "Audio", "Network & BT", "Input", "Appearance", "Power"];
+    let tabs = ["Display", "Audio", "Network & BT", "Input", "Appearance", "Themes", "Power"];
     var ty: i32 = 52;
-    for i in 0..6 {
+    for i in 0..7 {
         let act = (i == st.tab);
         let hov = util::in_rect(st.hover_x, st.hover_y, 8, ty, sb_w - 16, 30);
         if act {
@@ -407,7 +606,8 @@ fn draw_settings(st: SetState&) {
     else if st.tab == 2 { draw_tab_net(st, ox, cw); }
     else if st.tab == 3 { draw_tab_input(st, ox, cw); }
     else if st.tab == 4 { draw_tab_appearance(st, ox, cw); }
-    else if st.tab == 5 { draw_tab_power(st, ox, cw); }
+    else if st.tab == 5 { draw_tab_themes(st, ox, cw); }
+    else if st.tab == 6 { draw_tab_power(st, ox, cw); }
 
     if st.status.len > 0 {
         bridge::wl_set_color(th.ok);
@@ -421,16 +621,18 @@ fn handle_click(st: SetState&, x: i32, y: i32) {
     let w = bridge::wl_get_width(bridge::SURF_WINDOW);
     let sb_w: i32 = 156;
     // Sidebar tab click
-    if x < sb_w && y >= 52 && y < 52 + 6 * 36 {
+    if x < sb_w && y >= 52 && y < 52 + 7 * 36 {
         let nt = (y - 52) / 36;
-        if nt >= 0 && nt < 6 {
+        if nt >= 0 && nt < 7 {
             st.tab = nt;
+            st.editing_theme = false;
             st.status.clear();
             if nt == 1 { bridge::sys_audio_refresh(); }
             else if nt == 2 { bridge::sys_net_refresh(); bridge::sys_bt_refresh(); }
             else if nt == 3 { bridge::sys_cfg_scan_shortcuts(); }
             else if nt == 4 { bridge::sys_wall_scan(); }
-            else if nt == 5 { bridge::sys_battery_info(st.bat); }
+            else if nt == 5 { bridge::sys_theme_scan(); }
+            else if nt == 6 { bridge::sys_battery_info(st.bat); }
             draw_settings(st);
         }
         return;
@@ -590,20 +792,53 @@ fn handle_click(st: SetState&, x: i32, y: i32) {
             }
         }
     } else if st.tab == 4 {
-        for ti: i32 in 0..4 {
-            let tx = ox + (ti % 2) * (cw / 2 + 4);
-            let ty = 78 + (ti / 2) * 34;
-            if util::in_rect(x, y, tx, ty, cw / 2 - 4, 28) {
-                st.theme_id = ti;
-                st.th = theme::get_theme(ti);
-                bridge::sys_cfg_write_theme(ti);
-                st.status.clear(); format(st.status, "Applied & saved theme: ", theme::theme_name(ti));
-                draw_settings(st);
-                return;
-            }
-        }
-        if y >= 204 {
-            let i = (y - 204) / 30;
+        // Appearance controls
+        if util::in_rect(x, y, ox + 124, 50, 110, 26) {
+            st.show_icons = true;
+            bridge::sys_cfg_write_icons(true);
+            st.status.clear(); format(st.status, "Enabled app icons (applied live)");
+            draw_settings(st);
+        } else if util::in_rect(x, y, ox + 242, 50, 110, 26) {
+            st.show_icons = false;
+            bridge::sys_cfg_write_icons(false);
+            st.status.clear(); format(st.status, "Disabled app icons (applied live)");
+            draw_settings(st);
+        } else if util::in_rect(x, y, ox + 124, 86, 110, 26) {
+            st.bar_pos = 0;
+            bridge::sys_cfg_write_pos(0);
+            st.status.clear(); format(st.status, "Saved Bottom position (restart bar to move)");
+            draw_settings(st);
+        } else if util::in_rect(x, y, ox + 242, 86, 110, 26) {
+            st.bar_pos = 1;
+            bridge::sys_cfg_write_pos(1);
+            st.status.clear(); format(st.status, "Saved Top position (restart bar to move)");
+            draw_settings(st);
+        } else if util::in_rect(x, y, ox + 124, 122, 74, 26) {
+            st.bar_h = 30; bridge::sys_cfg_write_height(30);
+            st.status.clear(); format(st.status, "Saved bar height 30 px (restart bar to resize)");
+            draw_settings(st);
+        } else if util::in_rect(x, y, ox + 204, 122, 74, 26) {
+            st.bar_h = 34; bridge::sys_cfg_write_height(34);
+            st.status.clear(); format(st.status, "Saved bar height 34 px (restart bar to resize)");
+            draw_settings(st);
+        } else if util::in_rect(x, y, ox + 284, 122, 74, 26) {
+            st.bar_h = 38; bridge::sys_cfg_write_height(38);
+            st.status.clear(); format(st.status, "Saved bar height 38 px (restart bar to resize)");
+            draw_settings(st);
+        } else if util::in_rect(x, y, ox + 124, 158, 74, 26) {
+            st.font_size = 9; bridge::sys_cfg_write_font_size(9);
+            st.status.clear(); format(st.status, "Set font size 9 pt (applied live)");
+            draw_settings(st);
+        } else if util::in_rect(x, y, ox + 204, 158, 74, 26) {
+            st.font_size = 10; bridge::sys_cfg_write_font_size(10);
+            st.status.clear(); format(st.status, "Set font size 10 pt (applied live)");
+            draw_settings(st);
+        } else if util::in_rect(x, y, ox + 284, 158, 74, 26) {
+            st.font_size = 11; bridge::sys_cfg_write_font_size(11);
+            st.status.clear(); format(st.status, "Set font size 11 pt (applied live)");
+            draw_settings(st);
+        } else if y >= 238 {
+            let i = (y - 238) / 30;
             if i >= 0 && i < bridge::sys_wall_count() {
                 bridge::sys_wall_apply(i);
                 st.status.clear(); format(st.status, "Applied wallpaper & saved to labwc/autostart");
@@ -611,6 +846,88 @@ fn handle_click(st: SetState&, x: i32, y: i32) {
             }
         }
     } else if st.tab == 5 {
+        let col_w = (cw - 8) / 2;
+        // Pre-defined theme cards
+        for ti: i32 in 0..theme::PRESET_COUNT {
+            let tx = ox + (ti % 2) * (col_w + 8);
+            let ty = 72 + (ti / 2) * 34;
+            if util::in_rect(x, y, tx, ty, col_w, 28) {
+                st.theme_id = ti;
+                st.th = theme::get_theme(ti);
+                bridge::sys_cfg_write_theme(ti);
+                st.status.clear(); format(st.status, "Applied theme: ", theme::theme_name(ti));
+                draw_settings(st);
+                return;
+            }
+        }
+        // "+ New Theme" / "Cancel" button
+        if util::in_rect(x, y, ox + cw - 112, 222, 112, 24) {
+            if st.editing_theme {
+                st.editing_theme = false;
+            } else {
+                var def_name: u8[>..] = [];
+                format(def_name, "my-theme-", bridge::sys_theme_custom_count() + 1);
+                start_theme_editor(st, st.th, def_name);
+            }
+            draw_settings(st);
+            return;
+        }
+        if st.editing_theme {
+            if util::in_rect(x, y, ox + 98, 258, cw - 98, 26) { st.edit_field = 0; draw_settings(st); return; }
+            if util::in_rect(x, y, ox,             296, col_w, 26) { st.edit_field = 1; draw_settings(st); return; }
+            if util::in_rect(x, y, ox + col_w + 8, 296, col_w, 26) { st.edit_field = 2; draw_settings(st); return; }
+            if util::in_rect(x, y, ox,             330, col_w, 26) { st.edit_field = 3; draw_settings(st); return; }
+            if util::in_rect(x, y, ox + col_w + 8, 330, col_w, 26) { st.edit_field = 4; draw_settings(st); return; }
+            if util::in_rect(x, y, ox,             364, col_w, 26) { st.edit_field = 5; draw_settings(st); return; }
+            if util::in_rect(x, y, ox + col_w + 8, 364, col_w, 26) { st.edit_field = 6; draw_settings(st); return; }
+            if util::in_rect(x, y, ox, 408, 160, 30) {
+                let bg = parse_hex_u32(st.edit_hex0, st.edit_base.bg);
+                let surf = parse_hex_u32(st.edit_hex1, st.edit_base.surface);
+                let brd = parse_hex_u32(st.edit_hex2, st.edit_base.border);
+                let fg = parse_hex_u32(st.edit_hex3, st.edit_base.fg);
+                let acc = parse_hex_u32(st.edit_hex4, st.edit_base.accent);
+                let lch = parse_hex_u32(st.edit_hex5, st.edit_base.launcher);
+                bridge::sys_theme_save_custom(st.edit_name,
+                    bg, st.edit_base.bg_alt, surf, brd, brd,
+                    fg, fg, st.edit_base.fg_muted, acc, bg,
+                    lch, st.edit_base.ok, st.edit_base.warn, st.edit_base.err, st.edit_base.info);
+                st.theme_id = -1;
+                st.th = theme::load_active_theme();
+                st.editing_theme = false;
+                st.status.clear(); format(st.status, "Saved & applied custom theme: ", st.edit_name);
+                draw_settings(st);
+                return;
+            }
+        } else {
+            let cn = bridge::sys_theme_custom_count();
+            for i: i32 in 0..cn {
+                if i >= 7 { break; }
+                let cy = 258 + i * 34;
+                if util::in_rect(x, y, ox, cy, cw - 116, 28) {
+                    let nm = bridge::cstr(bridge::sys_theme_custom_name(i));
+                    bridge::sys_theme_select_custom(nm);
+                    st.theme_id = -1;
+                    st.th = theme::get_custom_theme(i);
+                    st.status.clear(); format(st.status, "Applied custom theme: ", nm);
+                    draw_settings(st);
+                    return;
+                } else if util::in_rect(x, y, ox + cw - 110, cy, 52, 28) {
+                    let nm = bridge::cstr(bridge::sys_theme_custom_name(i));
+                    start_theme_editor(st, theme::get_custom_theme(i), nm);
+                    draw_settings(st);
+                    return;
+                } else if util::in_rect(x, y, ox + cw - 52, cy, 52, 28) {
+                    let nm = bridge::cstr(bridge::sys_theme_custom_name(i));
+                    bridge::sys_theme_delete_custom(nm);
+                    st.theme_id = bridge::sys_cfg_read_theme();
+                    st.th = theme::load_active_theme();
+                    st.status.clear(); format(st.status, "Deleted custom theme");
+                    draw_settings(st);
+                    return;
+                }
+            }
+        }
+    } else if st.tab == 6 {
         if y >= 90 && y < 90 + 5 * 40 && x < ox + 220 {
             let idx = (y - 90) / 40;
             if idx >= 0 && idx < 5 {
@@ -628,7 +945,7 @@ fn run() {
     let dbus_fd = bridge::sys_dbus_init();
     if dbus_fd >= 0 { bridge::wl_set_extra_fd(dbus_fd); }
 
-    if !bridge::wl_create_window("Settings", "bar-settings", 720, 520) {
+    if !bridge::wl_create_window("Settings", "bar-settings", 740, 560) {
         print("bar settings: failed to create window");
         bridge::sys_dbus_shutdown();
         bridge::wl_shutdown();
@@ -637,7 +954,11 @@ fn run() {
 
     var st = default<SetState>();
     st.theme_id = bridge::sys_cfg_read_theme();
-    st.th = theme::get_theme(st.theme_id);
+    st.th = theme::load_active_theme();
+    st.show_icons = bridge::sys_cfg_read_icons();
+    st.bar_pos = bridge::sys_cfg_read_pos();
+    st.bar_h = bridge::sys_cfg_read_height();
+    st.font_size = bridge::sys_cfg_read_font_size();
     st.hover_x = -1;
     st.hover_y = -1;
     st.hover_zone = -1;
@@ -696,8 +1017,41 @@ fn run() {
                 if st.mode_scroll < 0 { st.mode_scroll = 0; }
                 draw_settings(st);
             }
-        } else if ev.kind == bridge::EV_KEY && ev.key == bridge::KEY_ESCAPE {
-            running = false;
+        } else if ev.kind == bridge::EV_KEY {
+            if ev.key == bridge::KEY_ESCAPE {
+                if st.editing_theme {
+                    st.editing_theme = false;
+                    draw_settings(st);
+                } else {
+                    running = false;
+                }
+            } else if st.tab == 5 && st.editing_theme {
+                if ev.key == bridge::KEY_BACKSPACE {
+                    if st.edit_field == 0 { util::pop_utf8(st.edit_name); }
+                    else if st.edit_field == 1 { util::pop_utf8(st.edit_hex0); }
+                    else if st.edit_field == 2 { util::pop_utf8(st.edit_hex1); }
+                    else if st.edit_field == 3 { util::pop_utf8(st.edit_hex2); }
+                    else if st.edit_field == 4 { util::pop_utf8(st.edit_hex3); }
+                    else if st.edit_field == 5 { util::pop_utf8(st.edit_hex4); }
+                    else if st.edit_field == 6 { util::pop_utf8(st.edit_hex5); }
+                    draw_settings(st);
+                } else if ev.unicode >= 32 && ev.unicode < 127 {
+                    let ch = ev.unicode;
+                    let is_hex = (ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 70) || (ch >= 97 && ch <= 102);
+                    if st.edit_field == 0 && st.edit_name.len < 40 {
+                        util::append_utf8(st.edit_name, ch);
+                        draw_settings(st);
+                    } else if is_hex {
+                        if st.edit_field == 1 && st.edit_hex0.len < 6 { util::append_utf8(st.edit_hex0, ch); }
+                        else if st.edit_field == 2 && st.edit_hex1.len < 6 { util::append_utf8(st.edit_hex1, ch); }
+                        else if st.edit_field == 3 && st.edit_hex2.len < 6 { util::append_utf8(st.edit_hex2, ch); }
+                        else if st.edit_field == 4 && st.edit_hex3.len < 6 { util::append_utf8(st.edit_hex3, ch); }
+                        else if st.edit_field == 5 && st.edit_hex4.len < 6 { util::append_utf8(st.edit_hex4, ch); }
+                        else if st.edit_field == 6 && st.edit_hex5.len < 6 { util::append_utf8(st.edit_hex5, ch); }
+                        draw_settings(st);
+                    }
+                }
+            }
         }
     }
 
