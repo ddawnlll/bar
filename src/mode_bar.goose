@@ -28,6 +28,7 @@ struct BarState {
     bar_h: i32,
     hover_x: i32,
     hover_y: i32,
+    hover_hit: i32,
     pop_hover_x: i32,
     pop_hover_y: i32,
     popup: i32,
@@ -964,6 +965,7 @@ fn run(edge_top: i32) {
     st.bar_h = 34;
     st.hover_x = -1;
     st.hover_y = -1;
+    st.hover_hit = -1;
     st.pop_hover_x = -1;
     st.pop_hover_y = -1;
     st.last_min = -1;
@@ -1033,7 +1035,15 @@ fn run(edge_top: i32) {
             if ev.surface == bridge::SURF_BAR {
                 st.hover_x = ev.x;
                 st.hover_y = ev.y;
-                draw_bar(st);
+                var nh: i32 = -1;
+                for i: i32 in 0..(st.hits.len as! i32) {
+                    let hb = st.hits[i];
+                    if util::in_rect(ev.x, ev.y, hb.x, hb.y, hb.w, hb.h) { nh = i; break; }
+                }
+                if nh != st.hover_hit {
+                    st.hover_hit = nh;
+                    draw_bar(st);
+                }
             } else if ev.surface == bridge::SURF_POPUP {
                 st.pop_hover_x = ev.x;
                 st.pop_hover_y = ev.y;
@@ -1042,18 +1052,24 @@ fn run(edge_top: i32) {
                     let pct = ((ev.x - 14) * 100) / (pw - 28);
                     bridge::sys_audio_set_sink_vol(pct);
                     draw_bar(st);
+                    draw_popup(st);
                 } else if st.dragging_src {
                     let pw = bridge::wl_get_width(bridge::SURF_POPUP);
                     let pct = ((ev.x - 14) * 100) / (pw - 28);
                     bridge::sys_audio_set_source_vol(pct);
+                    draw_popup(st);
+                } else {
+                    draw_popup(st);
                 }
-                draw_popup(st);
             }
         } else if ev.kind == bridge::EV_POINTER_LEAVE {
             if ev.surface == bridge::SURF_BAR {
                 st.hover_x = -1;
                 st.hover_y = -1;
-                draw_bar(st);
+                if st.hover_hit != -1 {
+                    st.hover_hit = -1;
+                    draw_bar(st);
+                }
             } else if ev.surface == bridge::SURF_POPUP {
                 st.pop_hover_x = -1;
                 st.pop_hover_y = -1;

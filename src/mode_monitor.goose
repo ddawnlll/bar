@@ -19,6 +19,7 @@ struct MonState {
     scroll: i32,
     hover_x: i32,
     hover_y: i32,
+    hover_row: i32,
     status_msg: u8[..128],
 }
 
@@ -206,7 +207,7 @@ fn draw_monitor(st: MonState&) {
         let pid = bridge::sys_proc_pid(pi);
         let ry = list_y + r * row_h;
         let is_sel = (pid == st.sel_pid);
-        let hov = util::in_rect(st.hover_x, st.hover_y, 12, ry, w - 24, row_h);
+        let hov = (r == st.hover_row);
 
         if is_sel {
             bridge::wl_set_color(th.accent);
@@ -225,18 +226,18 @@ fn draw_monitor(st: MonState&) {
 
         var pid_s: u8[>..] = [];
         format(pid_s, pid);
-        bridge::wl_draw_text(pid_s, c_pid, ry + 5, 70, 1, 9, is_sel, 0);
+        bridge::wl_draw_text(pid_s, c_pid, ry + 4, 70, 1, 10, is_sel, 0);
 
         let nm = bridge::cstr(bridge::sys_proc_name(pi));
-        bridge::wl_draw_text(nm, c_name, ry + 5, c_cpu - c_name - 8, 0, 9, is_sel, 0);
+        bridge::wl_draw_text(nm, c_name, ry + 4, c_cpu - c_name - 8, 0, 10, is_sel, 0);
 
         let ct = bridge::sys_proc_cpu_tenths(pi);
         var cs: u8[>..] = [];
         format(cs, ct / 10, ".", ct % 10, "%");
-        bridge::wl_draw_text(cs, c_cpu, ry + 5, 80, 1, 9, is_sel, 2);
+        bridge::wl_draw_text(cs, c_cpu, ry + 4, 80, 1, 10, is_sel, 2);
 
         let ms = util::fmt_kb(bridge::sys_proc_mem_kb(pi));
-        bridge::wl_draw_text(ms, c_mem, ry + 5, 100, 1, 9, is_sel, 2);
+        bridge::wl_draw_text(ms, c_mem, ry + 4, 100, 1, 10, is_sel, 2);
     }
 
     // Footer
@@ -276,6 +277,7 @@ fn run() {
     st.sort_desc = true;
     st.hover_x = -1;
     st.hover_y = -1;
+    st.hover_row = -1;
 
     // Initial baseline sample
     sample_all(st);
@@ -298,7 +300,17 @@ fn run() {
         } else if ev.kind == bridge::EV_POINTER_MOVE {
             st.hover_x = ev.x;
             st.hover_y = ev.y;
-            draw_monitor(st);
+            let h = bridge::wl_get_height(bridge::SURF_WINDOW);
+            let nr = if ev.y >= 230 && ev.y < h - 24 { (ev.y - 230) / 24 } else { -1 };
+            if nr != st.hover_row {
+                st.hover_row = nr;
+                draw_monitor(st);
+            }
+        } else if ev.kind == bridge::EV_POINTER_LEAVE {
+            if st.hover_row != -1 {
+                st.hover_row = -1;
+                draw_monitor(st);
+            }
         } else if ev.kind == bridge::EV_POINTER_DOWN {
             let w = bridge::wl_get_width(bridge::SURF_WINDOW);
             let h = bridge::wl_get_height(bridge::SURF_WINDOW);

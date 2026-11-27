@@ -33,6 +33,15 @@ static int g_evq_head = 0;
 static int g_evq_tail = 0;
 
 static void push_event(wl_event_t ev) {
+    /* Coalesce consecutive pointer move events for the same surface */
+    if (ev.kind == EV_POINTER_MOVE && g_evq_head != g_evq_tail) {
+        int prev = (g_evq_tail + EV_Q_CAP - 1) % EV_Q_CAP;
+        if (g_evq[prev].kind == EV_POINTER_MOVE && g_evq[prev].surface == ev.surface) {
+            g_evq[prev].x = ev.x;
+            g_evq[prev].y = ev.y;
+            return;
+        }
+    }
     int next = (g_evq_tail + 1) % EV_Q_CAP;
     if (next == g_evq_head) return;
     g_evq[g_evq_tail] = ev;
@@ -96,7 +105,7 @@ typedef struct {
     struct xdg_surface *xdg_surf;
     struct xdg_toplevel *xdg_top;
     struct zxdg_toplevel_decoration_v1 *xdg_deco;
-    shm_buf_t bufs[2];
+    shm_buf_t bufs[3];
     int cur_buf;
 } ui_surface_t;
 
@@ -770,6 +779,7 @@ void wl_shutdown(void) {
         if (!g_surfs[i].active) continue;
         shm_buf_destroy(&g_surfs[i].bufs[0]);
         shm_buf_destroy(&g_surfs[i].bufs[1]);
+        shm_buf_destroy(&g_surfs[i].bufs[2]);
         if (g_surfs[i].xdg_deco) zxdg_toplevel_decoration_v1_destroy(g_surfs[i].xdg_deco);
         if (g_surfs[i].xdg_top) xdg_toplevel_destroy(g_surfs[i].xdg_top);
         if (g_surfs[i].xdg_surf) xdg_surface_destroy(g_surfs[i].xdg_surf);
@@ -846,6 +856,7 @@ void wl_close_popup(void) {
     if (!s->active) return;
     shm_buf_destroy(&s->bufs[0]);
     shm_buf_destroy(&s->bufs[1]);
+    shm_buf_destroy(&s->bufs[2]);
     if (s->layer_surf) { zwlr_layer_surface_v1_destroy(s->layer_surf); s->layer_surf = NULL; }
     if (s->wl_surf) { wl_surface_destroy(s->wl_surf); s->wl_surf = NULL; }
     s->active = false;
@@ -961,7 +972,17 @@ bool wl_begin_draw(int32_t surface) {
     if (surface < 0 || surface >= 3) return false;
     ui_surface_t *s = &g_surfs[surface];
     if (!s->active || !s->configured || s->width <= 0 || s->height <= 0) return false;
-    int idx = s->bufs[0].busy ? 1 : 0;
+    int idx = -1;
+    for (int i = 0; i < 3; i++) {
+        if (!s->bufs[i].busy) { idx = i; break; }
+    }
+    if (idx < 0) {
+        wl_display_roundtrip(g_display);
+        for (int i = 0; i < 3; i++) {
+            if (!s->bufs[i].busy) { idx = i; break; }
+        }
+        if (idx < 0) return false;
+    }
     if (!shm_buf_ensure(&s->bufs[idx], s->width, s->height)) return false;
     s->cur_buf = idx;
     g_pix = s->bufs[idx].pixels;
@@ -1095,24 +1116,55 @@ static FT_Face select_face(int32_t mono, int32_t size_pt, bool bold) {
     int idx = (mono ? 2 : 0) + (bold ? 1 : 0);
     FT_Face f = g_faces[idx];
     if (!f) return NULL;
-    int px = (int)round(size_pt * 96.0 / 72.0);
-    FT_Set_Pixel_Sizes(f, 0, (FT_UInt)px);
+    FT_Set_Char_Size(f, 0, (FT_F26Dot6)(size_pt * 64), 96, 96);
     return f;
+}
+
+static inline void blend_glyph_px(int32_t x, int32_t y, uint8_t r, uint8_t g, uint8_t b, uint8_t cov) {
+    if (x < g_cx0 || x >= g_cx1 || y < g_cy0 || y >= g_cy1 || cov == 0) return;
+    /* Mild stem darkening / gamma lift for crisp antialiased text */
+    uint32_t a = cov;
+    if (a < 255) {
+        a = (a * 255 + (255 - a) * a / 3) / 255;
+        if (a > 255) a = 255;
+    }
+    a = (a * g_ca) / 255;
+    if (a == 0) return;
+    uint32_t *dst = &g_pix[y * g_dw + x];
+    if (a == 255) {
+        *dst = (255u << 24) | ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
+        return;
+    }
+    uint32_t d = *dst;
+    uint32_t dr = (d >> 16) & 0xFF, dg = (d >> 8) & 0xFF, db = d & 0xFF;
+    uint32_t inv = 255u - a;
+    uint32_t or_ = (r * a + dr * inv + 127u) / 255u;
+    uint32_t og_ = (g * a + dg * inv + 127u) / 255u;
+    uint32_t ob_ = (b * a + db * inv + 127u) / 255u;
+    *dst = (255u << 24) | (or_ << 16) | (og_ << 8) | ob_;
 }
 
 int32_t wl_measure_text(gs_str_t text, int32_t mono, int32_t size_pt, bool bold) {
     FT_Face f = select_face(mono, size_pt, bold);
     if (!f || text.len <= 0) return 0;
-    int32_t w = 0;
+    int64_t pen_266 = 0;
     int64_t pos = 0;
+    FT_UInt prev_gid = 0;
+    bool has_kern = FT_HAS_KERNING(f);
     while (pos < text.len) {
         uint32_t cp = utf8_next(text.data, text.len, &pos);
-        if (cp >= 0x80 && FT_Get_Char_Index(f, cp) == 0) continue;
-        if (FT_Load_Char(f, cp, FT_LOAD_ADVANCE_ONLY) == 0) {
-            w += (int32_t)(f->glyph->advance.x >> 6);
+        FT_UInt gid = FT_Get_Char_Index(f, cp);
+        if (cp >= 0x80 && gid == 0) continue;
+        if (has_kern && prev_gid && gid) {
+            FT_Vector kd;
+            if (FT_Get_Kerning(f, prev_gid, gid, FT_KERNING_DEFAULT, &kd) == 0) pen_266 += kd.x;
         }
+        if (FT_Load_Glyph(f, gid, FT_LOAD_TARGET_LIGHT) == 0) {
+            pen_266 += f->glyph->advance.x;
+        }
+        prev_gid = gid;
     }
-    return w;
+    return (int32_t)((pen_266 + 32) >> 6);
 }
 
 void wl_draw_text(gs_str_t text, int32_t x, int32_t y, int32_t max_w, int32_t mono, int32_t size_pt, bool bold, int32_t align) {
@@ -1128,33 +1180,43 @@ void wl_draw_text(gs_str_t text, int32_t x, int32_t y, int32_t max_w, int32_t mo
         dot_w = wl_measure_text(dots, mono, size_pt, bold);
     }
 
-    int32_t pen_x = x;
+    int32_t start_x = x;
     if (max_w > 0 && !ellipsize) {
-        if (align == 1) pen_x = x + (max_w - total_w) / 2;
-        else if (align == 2) pen_x = x + (max_w - total_w);
+        if (align == 1) start_x = x + (max_w - total_w) / 2;
+        else if (align == 2) start_x = x + (max_w - total_w);
     }
-    int32_t baseline = y + (int32_t)(f->size->metrics.ascender >> 6);
+    int64_t pen_266 = (int64_t)start_x << 6;
+    int32_t baseline = y + (int32_t)((f->size->metrics.ascender + 32) >> 6);
     int32_t limit_x = (max_w > 0) ? (x + max_w - (ellipsize ? dot_w : 0)) : 1000000;
 
     int64_t pos = 0;
+    FT_UInt prev_gid = 0;
+    bool has_kern = FT_HAS_KERNING(f);
     while (pos < text.len) {
         uint32_t cp = utf8_next(text.data, text.len, &pos);
-        if (cp >= 0x80 && FT_Get_Char_Index(f, cp) == 0) continue;
-        if (FT_Load_Char(f, cp, FT_LOAD_RENDER) != 0) continue;
-        int32_t adv = (int32_t)(f->glyph->advance.x >> 6);
-        if (ellipsize && pen_x + adv > limit_x) {
+        FT_UInt gid = FT_Get_Char_Index(f, cp);
+        if (cp >= 0x80 && gid == 0) continue;
+        if (has_kern && prev_gid && gid) {
+            FT_Vector kd;
+            if (FT_Get_Kerning(f, prev_gid, gid, FT_KERNING_DEFAULT, &kd) == 0) pen_266 += kd.x;
+        }
+        if (FT_Load_Glyph(f, gid, FT_LOAD_RENDER | FT_LOAD_TARGET_LIGHT) != 0) continue;
+        int32_t pen_x = (int32_t)((pen_266 + 32) >> 6);
+        int32_t adv_px = (int32_t)((f->glyph->advance.x + 32) >> 6);
+        if (ellipsize && pen_x + adv_px > limit_x) {
+            FT_UInt dot_gid = FT_Get_Char_Index(f, '.');
             for (int d = 0; d < 3; d++) {
-                if (FT_Load_Char(f, '.', FT_LOAD_RENDER) == 0) {
+                if (FT_Load_Glyph(f, dot_gid, FT_LOAD_RENDER | FT_LOAD_TARGET_LIGHT) == 0) {
                     FT_Bitmap *bm = &f->glyph->bitmap;
-                    int32_t gx = pen_x + f->glyph->bitmap_left;
+                    int32_t gx = (int32_t)((pen_266 + 32) >> 6) + f->glyph->bitmap_left;
                     int32_t gy = baseline - f->glyph->bitmap_top;
                     for (unsigned r = 0; r < bm->rows; r++) {
                         for (unsigned c = 0; c < bm->width; c++) {
                             uint8_t v = bm->buffer[r * (unsigned)bm->pitch + c];
-                            if (v) blend_px(gx + (int32_t)c, gy + (int32_t)r, g_cr, g_cg, g_cb, (uint8_t)((v * g_ca) / 255));
+                            if (v) blend_glyph_px(gx + (int32_t)c, gy + (int32_t)r, g_cr, g_cg, g_cb, v);
                         }
                     }
-                    pen_x += (int32_t)(f->glyph->advance.x >> 6);
+                    pen_266 += f->glyph->advance.x;
                 }
             }
             break;
@@ -1165,10 +1227,11 @@ void wl_draw_text(gs_str_t text, int32_t x, int32_t y, int32_t max_w, int32_t mo
         for (unsigned r = 0; r < bm->rows; r++) {
             for (unsigned c = 0; c < bm->width; c++) {
                 uint8_t v = bm->buffer[r * (unsigned)bm->pitch + c];
-                if (v) blend_px(gx + (int32_t)c, gy + (int32_t)r, g_cr, g_cg, g_cb, (uint8_t)((v * g_ca) / 255));
+                if (v) blend_glyph_px(gx + (int32_t)c, gy + (int32_t)r, g_cr, g_cg, g_cb, v);
             }
         }
-        pen_x += adv;
+        pen_266 += f->glyph->advance.x;
+        prev_gid = gid;
     }
 }
 

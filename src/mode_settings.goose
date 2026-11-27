@@ -10,6 +10,7 @@ struct SetState {
     tab: i32, // 0=Display, 1=Audio, 2=Network, 3=Input, 4=Appearance, 5=Power
     hover_x: i32,
     hover_y: i32,
+    hover_zone: i32,
     // Display
     sel_head: i32,
     sel_mode: i32,
@@ -639,6 +640,7 @@ fn run() {
     st.th = theme::get_theme(st.theme_id);
     st.hover_x = -1;
     st.hover_y = -1;
+    st.hover_zone = -1;
     st.mouse_speed = bridge::sys_cfg_read_mouse_speed();
     st.mouse_accel = bridge::sys_cfg_read_mouse_accel();
     let cur_lay = bridge::cstr(bridge::sys_cfg_read_xkb_layout());
@@ -674,7 +676,18 @@ fn run() {
         } else if ev.kind == bridge::EV_POINTER_MOVE {
             st.hover_x = ev.x;
             st.hover_y = ev.y;
-            draw_settings(st);
+            let nz = (if ev.x < 156 { 1000 } else { 2000 }) + (ev.y / 26);
+            if nz != st.hover_zone {
+                st.hover_zone = nz;
+                draw_settings(st);
+            }
+        } else if ev.kind == bridge::EV_POINTER_LEAVE {
+            st.hover_x = -1;
+            st.hover_y = -1;
+            if st.hover_zone != -1 {
+                st.hover_zone = -1;
+                draw_settings(st);
+            }
         } else if ev.kind == bridge::EV_POINTER_DOWN {
             handle_click(st, ev.x, ev.y);
         } else if ev.kind == bridge::EV_SCROLL {
