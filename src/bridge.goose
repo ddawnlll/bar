@@ -24,6 +24,7 @@ let EV_TIMER: i32 = 12;
 let EV_SIGNAL: i32 = 13;
 let EV_DBUS: i32 = 14;
 let EV_SIGUSR2: i32 = 15;
+let EV_TRAY: i32 = 16;
 
 // Mouse buttons
 let BTN_LEFT: i32 = 272;
@@ -103,6 +104,7 @@ struct SysBat {
 extern fn wl_init(need_toplevel: bool, need_workspace: bool, need_output: bool) -> bool;
 extern fn wl_shutdown();
 extern fn wl_set_extra_fd(fd: i32);
+extern fn wl_set_extra_fd2(fd: i32);
 extern fn wl_poll_event(ev: WlEvent&, timeout_ms: i32) -> i32;
 extern fn wl_request_redraw(surface: i32);
 extern fn wl_get_width(surface: i32) -> i32;
@@ -262,6 +264,14 @@ extern fn sys_cfg_scan_shortcuts();
 extern fn sys_cfg_shortcut_count() -> i32;
 extern fn sys_cfg_shortcut_key(idx: i32) -> u64;
 extern fn sys_cfg_shortcut_action(idx: i32) -> u64;
+
+// System Tray (StatusNotifierItem)
+extern fn sys_tray_init() -> i32;
+extern fn sys_tray_shutdown();
+extern fn sys_tray_dispatch() -> bool;
+extern fn sys_tray_count() -> i32;
+extern fn sys_tray_label(idx: i32) -> u64;
+extern fn sys_tray_click(idx: i32, x: i32, y: i32, btn: i32);
 
 fn cstr(p: u64) -> u8[>..] {
     return ffi::cstr(p);

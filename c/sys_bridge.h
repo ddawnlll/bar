@@ -154,4 +154,12 @@ int32_t sys_cfg_shortcut_count(void);
 uint64_t sys_cfg_shortcut_key(int32_t idx);
 uint64_t sys_cfg_shortcut_action(int32_t idx);
 
+/* System Tray (StatusNotifierWatcher / StatusNotifierItem over Session D-Bus) */
+int32_t sys_tray_init(void);
+void sys_tray_shutdown(void);
+bool sys_tray_dispatch(void);
+int32_t sys_tray_count(void);
+uint64_t sys_tray_label(int32_t idx);
+void sys_tray_click(int32_t idx, int32_t x, int32_t y, int32_t btn);
+
 #endif

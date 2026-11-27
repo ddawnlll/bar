@@ -1509,3 +1509,368 @@ void sys_cfg_scan_shortcuts(void) {
 int32_t sys_cfg_shortcut_count(void) { return g_sc_count; }
 uint64_t sys_cfg_shortcut_key(int32_t i) { return (i >= 0 && i < g_sc_count) ? (uint64_t)(uintptr_t)g_sc_keys[i] : 0; }
 uint64_t sys_cfg_shortcut_action(int32_t i) { return (i >= 0 && i < g_sc_count) ? (uint64_t)(uintptr_t)g_sc_acts[i] : 0; }
+
+/* ---- System Tray: StatusNotifierWatcher + StatusNotifierItem (Session D-Bus) ---- */
+#define MAX_TRAY_ITEMS 32
+typedef struct {
+    bool used;
+    char service[128];
+    char path[128];
+    char label[64];
+} tray_item_t;
+
+static DBusConnection *g_sdbus = NULL;
+static int g_sdbus_fd = -1;
+static tray_item_t g_tray[MAX_TRAY_ITEMS];
+static bool g_tray_dirty = false;
+
+static dbus_bool_t sdbus_watch_add(DBusWatch *w, void *d) {
+    (void)d;
+    if (dbus_watch_get_enabled(w) && (dbus_watch_get_flags(w) & DBUS_WATCH_READABLE)) {
+        g_sdbus_fd = dbus_watch_get_unix_fd(w);
+    }
+    return TRUE;
+}
+static void sdbus_watch_noop(DBusWatch *w, void *d) { (void)w; (void)d; }
+
+static void sni_get_str_prop(const char *svc, const char *path, const char *prop, char *out, size_t cap) {
+    out[0] = '\0';
+    if (!g_sdbus) return;
+    const char *iface = "org.kde.StatusNotifierItem";
+    DBusMessage *msg = dbus_message_new_method_call(svc, path, "org.freedesktop.DBus.Properties", "Get");
+    if (!msg) return;
+    dbus_message_append_args(msg, DBUS_TYPE_STRING, &iface, DBUS_TYPE_STRING, &prop, DBUS_TYPE_INVALID);
+    DBusError err; dbus_error_init(&err);
+    DBusMessage *rep = dbus_connection_send_with_reply_and_block(g_sdbus, msg, 150, &err);
+    dbus_message_unref(msg);
+    dbus_error_free(&err);
+    if (!rep) return;
+    DBusMessageIter it, var;
+    if (dbus_message_iter_init(rep, &it) && dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_VARIANT) {
+        dbus_message_iter_recurse(&it, &var);
+        if (dbus_message_iter_get_arg_type(&var) == DBUS_TYPE_STRING) {
+            const char *s = NULL;
+            dbus_message_iter_get_basic(&var, &s);
+            if (s && s[0]) snprintf(out, cap, "%s", s);
+        }
+    }
+    dbus_message_unref(rep);
+}
+
+static void tray_register_item(const char *sender, const char *arg) {
+    char svc[128] = "", path[128] = "/StatusNotifierItem";
+    if (arg && arg[0] == '/') {
+        snprintf(svc, sizeof(svc), "%s", sender ? sender : "");
+        snprintf(path, sizeof(path), "%s", arg);
+    } else if (arg && arg[0]) {
+        snprintf(svc, sizeof(svc), "%s", arg);
+    } else if (sender) {
+        snprintf(svc, sizeof(svc), "%s", sender);
+    }
+    if (!svc[0]) return;
+
+    /* Avoid duplicates */
+    int slot = -1;
+    for (int i = 0; i < MAX_TRAY_ITEMS; i++) {
+        if (g_tray[i].used && strcmp(g_tray[i].service, svc) == 0 && strcmp(g_tray[i].path, path) == 0) {
+            slot = i;
+            break;
+        }
+        if (!g_tray[i].used && slot < 0) slot = i;
+    }
+    if (slot < 0) return;
+
+    tray_item_t *ti = &g_tray[slot];
+    ti->used = true;
+    snprintf(ti->service, sizeof(ti->service), "%s", svc);
+    snprintf(ti->path, sizeof(ti->path), "%s", path);
+
+    char lbl[64] = "";
+    sni_get_str_prop(svc, path, "Title", lbl, sizeof(lbl));
+    if (!lbl[0]) sni_get_str_prop(svc, path, "Id", lbl, sizeof(lbl));
+    if (!lbl[0]) sni_get_str_prop(svc, path, "IconName", lbl, sizeof(lbl));
+    if (!lbl[0]) {
+        const char *slash = strrchr(path, '/');
+        snprintf(lbl, sizeof(lbl), "%s", (slash && slash[1]) ? slash + 1 : "Tray");
+    }
+    /* Clean trailing digits from ayatana IDs like discord1 */
+    size_t ll = strlen(lbl);
+    if (ll > 2 && isdigit((unsigned char)lbl[ll - 1]) && isalpha((unsigned char)lbl[ll - 2])) {
+        lbl[ll - 1] = '\0';
+    }
+    /* Capitalize first letter */
+    if (lbl[0] >= 'a' && lbl[0] <= 'z') lbl[0] = (char)(lbl[0] - 32);
+    snprintf(ti->label, sizeof(ti->label), "%s", lbl);
+    g_tray_dirty = true;
+
+    /* Emit StatusNotifierItemRegistered signal */
+    char full[260];
+    snprintf(full, sizeof(full), "%s%s", svc, path);
+    const char *fp = full;
+    DBusMessage *sig = dbus_message_new_signal("/StatusNotifierWatcher",
+        "org.kde.StatusNotifierWatcher", "StatusNotifierItemRegistered");
+    if (sig) {
+        dbus_message_append_args(sig, DBUS_TYPE_STRING, &fp, DBUS_TYPE_INVALID);
+        dbus_connection_send(g_sdbus, sig, NULL);
+        dbus_message_unref(sig);
+    }
+}
+
+static void tray_remove_service(const char *svc) {
+    if (!svc || !svc[0]) return;
+    for (int i = 0; i < MAX_TRAY_ITEMS; i++) {
+        if (g_tray[i].used && strcmp(g_tray[i].service, svc) == 0) {
+            char full[260];
+            snprintf(full, sizeof(full), "%s%s", g_tray[i].service, g_tray[i].path);
+            const char *fp = full;
+            memset(&g_tray[i], 0, sizeof(g_tray[i]));
+            g_tray_dirty = true;
+            DBusMessage *sig = dbus_message_new_signal("/StatusNotifierWatcher",
+                "org.kde.StatusNotifierWatcher", "StatusNotifierItemUnregistered");
+            if (sig) {
+                dbus_message_append_args(sig, DBUS_TYPE_STRING, &fp, DBUS_TYPE_INVALID);
+                dbus_connection_send(g_sdbus, sig, NULL);
+                dbus_message_unref(sig);
+            }
+        }
+    }
+}
+
+static const char *g_sni_introspect_xml =
+    "<!DOCTYPE node PUBLIC \"-//freedesktop//DTD D-BUS Object Introspection 1.0//EN\"\n"
+    "\"http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd\">\n"
+    "<node>\n"
+    "  <interface name=\"org.kde.StatusNotifierWatcher\">\n"
+    "    <method name=\"RegisterStatusNotifierItem\"><arg name=\"service\" type=\"s\" direction=\"in\"/></method>\n"
+    "    <method name=\"RegisterStatusNotifierHost\"><arg name=\"service\" type=\"s\" direction=\"in\"/></method>\n"
+    "    <property name=\"RegisteredStatusNotifierItems\" type=\"as\" access=\"read\"/>\n"
+    "    <property name=\"IsStatusNotifierHostRegistered\" type=\"b\" access=\"read\"/>\n"
+    "    <property name=\"ProtocolVersion\" type=\"i\" access=\"read\"/>\n"
+    "    <signal name=\"StatusNotifierItemRegistered\"><arg type=\"s\"/></signal>\n"
+    "    <signal name=\"StatusNotifierItemUnregistered\"><arg type=\"s\"/></signal>\n"
+    "    <signal name=\"StatusNotifierHostRegistered\"/>\n"
+    "  </interface>\n"
+    "  <interface name=\"org.freedesktop.DBus.Properties\">\n"
+    "    <method name=\"Get\"><arg name=\"interface\" type=\"s\" direction=\"in\"/><arg name=\"prop\" type=\"s\" direction=\"in\"/><arg name=\"value\" type=\"v\" direction=\"out\"/></method>\n"
+    "    <method name=\"GetAll\"><arg name=\"interface\" type=\"s\" direction=\"in\"/><arg name=\"props\" type=\"a{sv}\" direction=\"out\"/></method>\n"
+    "  </interface>\n"
+    "</node>\n";
+
+static void append_items_array(DBusMessageIter *it) {
+    DBusMessageIter arr;
+    dbus_message_iter_open_container(it, DBUS_TYPE_ARRAY, "s", &arr);
+    for (int i = 0; i < MAX_TRAY_ITEMS; i++) {
+        if (g_tray[i].used) {
+            char full[260];
+            snprintf(full, sizeof(full), "%s%s", g_tray[i].service, g_tray[i].path);
+            const char *fp = full;
+            dbus_message_iter_append_basic(&arr, DBUS_TYPE_STRING, &fp);
+        }
+    }
+    dbus_message_iter_close_container(it, &arr);
+}
+
+static DBusHandlerResult sni_watcher_handler(DBusConnection *conn, DBusMessage *msg, void *data) {
+    (void)data;
+    const char *iface = dbus_message_get_interface(msg);
+    const char *member = dbus_message_get_member(msg);
+    if (!member) return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+
+    if (iface && strcmp(iface, "org.freedesktop.DBus.Introspectable") == 0 && strcmp(member, "Introspect") == 0) {
+        DBusMessage *rep = dbus_message_new_method_return(msg);
+        if (rep) {
+            dbus_message_append_args(rep, DBUS_TYPE_STRING, &g_sni_introspect_xml, DBUS_TYPE_INVALID);
+            dbus_connection_send(conn, rep, NULL);
+            dbus_message_unref(rep);
+        }
+        return DBUS_HANDLER_RESULT_HANDLED;
+    }
+
+    if (strcmp(member, "RegisterStatusNotifierItem") == 0) {
+        const char *arg = NULL;
+        dbus_message_get_args(msg, NULL, DBUS_TYPE_STRING, &arg, DBUS_TYPE_INVALID);
+        tray_register_item(dbus_message_get_sender(msg), arg);
+        DBusMessage *rep = dbus_message_new_method_return(msg);
+        if (rep) { dbus_connection_send(conn, rep, NULL); dbus_message_unref(rep); }
+        return DBUS_HANDLER_RESULT_HANDLED;
+    }
+
+    if (strcmp(member, "RegisterStatusNotifierHost") == 0) {
+        DBusMessage *rep = dbus_message_new_method_return(msg);
+        if (rep) { dbus_connection_send(conn, rep, NULL); dbus_message_unref(rep); }
+        return DBUS_HANDLER_RESULT_HANDLED;
+    }
+
+    if (iface && strcmp(iface, "org.freedesktop.DBus.Properties") == 0 && strcmp(member, "Get") == 0) {
+        const char *pi = NULL, *pn = NULL;
+        if (dbus_message_get_args(msg, NULL, DBUS_TYPE_STRING, &pi, DBUS_TYPE_STRING, &pn, DBUS_TYPE_INVALID) && pn) {
+            DBusMessage *rep = dbus_message_new_method_return(msg);
+            if (rep) {
+                DBusMessageIter it, var;
+                dbus_message_iter_init_append(rep, &it);
+                if (strcmp(pn, "IsStatusNotifierHostRegistered") == 0) {
+                    dbus_bool_t b = TRUE;
+                    dbus_message_iter_open_container(&it, DBUS_TYPE_VARIANT, "b", &var);
+                    dbus_message_iter_append_basic(&var, DBUS_TYPE_BOOLEAN, &b);
+                    dbus_message_iter_close_container(&it, &var);
+                } else if (strcmp(pn, "ProtocolVersion") == 0) {
+                    dbus_int32_t v = 0;
+                    dbus_message_iter_open_container(&it, DBUS_TYPE_VARIANT, "i", &var);
+                    dbus_message_iter_append_basic(&var, DBUS_TYPE_INT32, &v);
+                    dbus_message_iter_close_container(&it, &var);
+                } else if (strcmp(pn, "RegisteredStatusNotifierItems") == 0) {
+                    dbus_message_iter_open_container(&it, DBUS_TYPE_VARIANT, "as", &var);
+                    append_items_array(&var);
+                    dbus_message_iter_close_container(&it, &var);
+                }
+                dbus_connection_send(conn, rep, NULL);
+                dbus_message_unref(rep);
+            }
+            return DBUS_HANDLER_RESULT_HANDLED;
+        }
+    }
+
+    if (iface && strcmp(iface, "org.freedesktop.DBus.Properties") == 0 && strcmp(member, "GetAll") == 0) {
+        DBusMessage *rep = dbus_message_new_method_return(msg);
+        if (rep) {
+            DBusMessageIter it, dict, ent, var;
+            dbus_message_iter_init_append(rep, &it);
+            dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "{sv}", &dict);
+            const char *k1 = "IsStatusNotifierHostRegistered";
+            dbus_bool_t b = TRUE;
+            dbus_message_iter_open_container(&dict, DBUS_TYPE_DICT_ENTRY, NULL, &ent);
+            dbus_message_iter_append_basic(&ent, DBUS_TYPE_STRING, &k1);
+            dbus_message_iter_open_container(&ent, DBUS_TYPE_VARIANT, "b", &var);
+            dbus_message_iter_append_basic(&var, DBUS_TYPE_BOOLEAN, &b);
+            dbus_message_iter_close_container(&ent, &var);
+            dbus_message_iter_close_container(&dict, &ent);
+
+            const char *k2 = "ProtocolVersion";
+            dbus_int32_t v = 0;
+            dbus_message_iter_open_container(&dict, DBUS_TYPE_DICT_ENTRY, NULL, &ent);
+            dbus_message_iter_append_basic(&ent, DBUS_TYPE_STRING, &k2);
+            dbus_message_iter_open_container(&ent, DBUS_TYPE_VARIANT, "i", &var);
+            dbus_message_iter_append_basic(&var, DBUS_TYPE_INT32, &v);
+            dbus_message_iter_close_container(&ent, &var);
+            dbus_message_iter_close_container(&dict, &ent);
+
+            const char *k3 = "RegisteredStatusNotifierItems";
+            dbus_message_iter_open_container(&dict, DBUS_TYPE_DICT_ENTRY, NULL, &ent);
+            dbus_message_iter_append_basic(&ent, DBUS_TYPE_STRING, &k3);
+            dbus_message_iter_open_container(&ent, DBUS_TYPE_VARIANT, "as", &var);
+            append_items_array(&var);
+            dbus_message_iter_close_container(&ent, &var);
+            dbus_message_iter_close_container(&dict, &ent);
+
+            dbus_message_iter_close_container(&it, &dict);
+            dbus_connection_send(conn, rep, NULL);
+            dbus_message_unref(rep);
+        }
+        return DBUS_HANDLER_RESULT_HANDLED;
+    }
+
+    return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+}
+
+static DBusHandlerResult sdbus_filter(DBusConnection *conn, DBusMessage *msg, void *data) {
+    (void)conn; (void)data;
+    if (dbus_message_is_signal(msg, "org.freedesktop.DBus", "NameOwnerChanged")) {
+        const char *name = NULL, *old_o = NULL, *new_o = NULL;
+        if (dbus_message_get_args(msg, NULL, DBUS_TYPE_STRING, &name, DBUS_TYPE_STRING, &old_o, DBUS_TYPE_STRING, &new_o, DBUS_TYPE_INVALID)) {
+            if (name && old_o && old_o[0] && (!new_o || !new_o[0])) {
+                tray_remove_service(name);
+            }
+        }
+    }
+    return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
+}
+
+static const DBusObjectPathVTable g_sni_vtable = {
+    .unregister_function = NULL,
+    .message_function = sni_watcher_handler,
+};
+
+int32_t sys_tray_init(void) {
+    memset(g_tray, 0, sizeof(g_tray));
+    DBusError err;
+    dbus_error_init(&err);
+    g_sdbus = dbus_bus_get(DBUS_BUS_SESSION, &err);
+    if (dbus_error_is_set(&err) || !g_sdbus) {
+        dbus_error_free(&err);
+        return -1;
+    }
+    dbus_connection_set_exit_on_disconnect(g_sdbus, FALSE);
+    dbus_connection_set_watch_functions(g_sdbus, sdbus_watch_add, sdbus_watch_noop, sdbus_watch_noop, NULL, NULL);
+
+    dbus_bus_request_name(g_sdbus, "org.kde.StatusNotifierWatcher", DBUS_NAME_FLAG_REPLACE_EXISTING, &err);
+    dbus_error_free(&err);
+    dbus_bus_request_name(g_sdbus, "org.freedesktop.StatusNotifierWatcher", DBUS_NAME_FLAG_REPLACE_EXISTING, &err);
+    dbus_error_free(&err);
+    char host_name[64];
+    snprintf(host_name, sizeof(host_name), "org.kde.StatusNotifierHost-%d", (int)getpid());
+    dbus_bus_request_name(g_sdbus, host_name, 0, &err);
+    dbus_error_free(&err);
+
+    dbus_connection_register_object_path(g_sdbus, "/StatusNotifierWatcher", &g_sni_vtable, NULL);
+    dbus_connection_add_filter(g_sdbus, sdbus_filter, NULL, NULL);
+    dbus_bus_add_match(g_sdbus, "type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged'", &err);
+    dbus_error_free(&err);
+
+    /* Announce host registered so any waiting apps register immediately */
+    DBusMessage *sig = dbus_message_new_signal("/StatusNotifierWatcher",
+        "org.kde.StatusNotifierWatcher", "StatusNotifierHostRegistered");
+    if (sig) { dbus_connection_send(g_sdbus, sig, NULL); dbus_message_unref(sig); }
+    dbus_connection_flush(g_sdbus);
+    return g_sdbus_fd;
+}
+
+void sys_tray_shutdown(void) {
+    if (g_sdbus) { dbus_connection_unref(g_sdbus); g_sdbus = NULL; }
+    g_sdbus_fd = -1;
+}
+
+bool sys_tray_dispatch(void) {
+    if (!g_sdbus) return false;
+    g_tray_dirty = false;
+    dbus_connection_read_write(g_sdbus, 0);
+    while (dbus_connection_dispatch(g_sdbus) == DBUS_DISPATCH_DATA_REMAINS) {}
+    dbus_connection_flush(g_sdbus);
+    return g_tray_dirty;
+}
+
+static tray_item_t *get_nth_tray(int32_t idx) {
+    int n = 0;
+    for (int i = 0; i < MAX_TRAY_ITEMS; i++) {
+        if (g_tray[i].used) {
+            if (n == idx) return &g_tray[i];
+            n++;
+        }
+    }
+    return NULL;
+}
+
+int32_t sys_tray_count(void) {
+    int n = 0;
+    for (int i = 0; i < MAX_TRAY_ITEMS; i++) if (g_tray[i].used) n++;
+    return n;
+}
+
+uint64_t sys_tray_label(int32_t idx) {
+    tray_item_t *ti = get_nth_tray(idx);
+    return ti ? (uint64_t)(uintptr_t)ti->label : 0;
+}
+
+void sys_tray_click(int32_t idx, int32_t x, int32_t y, int32_t btn) {
+    tray_item_t *ti = get_nth_tray(idx);
+    if (!g_sdbus || !ti) return;
+    const char *method = "Activate";
+    if (btn == BTN_RIGHT) method = "ContextMenu";
+    else if (btn == BTN_MIDDLE) method = "SecondaryActivate";
+    DBusMessage *msg = dbus_message_new_method_call(ti->service, ti->path, "org.kde.StatusNotifierItem", method);
+    if (!msg) return;
+    dbus_int32_t ix = x, iy = y;
+    dbus_message_append_args(msg, DBUS_TYPE_INT32, &ix, DBUS_TYPE_INT32, &iy, DBUS_TYPE_INVALID);
+    dbus_connection_send(g_sdbus, msg, NULL);
+    dbus_connection_flush(g_sdbus);
+    dbus_message_unref(msg);
+}

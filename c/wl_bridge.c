@@ -187,6 +187,7 @@ static bool g_want_output = false;
 static int32_t g_output_w = 1920;
 static int32_t g_output_h = 1080;
 static int32_t g_extra_fd = -1;
+static int32_t g_extra_fd2 = -1;
 
 static ui_surface_t g_surfs[3];
 static int g_pointer_surf = -1;
@@ -817,6 +818,7 @@ void wl_shutdown(void) {
 }
 
 void wl_set_extra_fd(int32_t fd) { g_extra_fd = fd; }
+void wl_set_extra_fd2(int32_t fd) { g_extra_fd2 = fd; }
 
 bool wl_create_bar(int32_t height, int32_t edge_top) {
     if (!g_layer_shell || !g_compositor) return false;
@@ -920,16 +922,25 @@ int32_t wl_poll_event(wl_event_t *ev, int32_t timeout_ms) {
     }
     wl_display_flush(g_display);
 
-    struct pollfd pfds[2];
+    struct pollfd pfds[3];
     int nfds = 1;
+    int idx_fd1 = -1, idx_fd2 = -1;
     pfds[0].fd = wl_display_get_fd(g_display);
     pfds[0].events = POLLIN;
     pfds[0].revents = 0;
     if (g_extra_fd >= 0) {
-        pfds[1].fd = g_extra_fd;
-        pfds[1].events = POLLIN;
-        pfds[1].revents = 0;
-        nfds = 2;
+        idx_fd1 = nfds;
+        pfds[nfds].fd = g_extra_fd;
+        pfds[nfds].events = POLLIN;
+        pfds[nfds].revents = 0;
+        nfds++;
+    }
+    if (g_extra_fd2 >= 0) {
+        idx_fd2 = nfds;
+        pfds[nfds].fd = g_extra_fd2;
+        pfds[nfds].events = POLLIN;
+        pfds[nfds].revents = 0;
+        nfds++;
     }
 
     int r = poll(pfds, (nfds_t)nfds, timeout_ms);
@@ -940,9 +951,13 @@ int32_t wl_poll_event(wl_event_t *ev, int32_t timeout_ms) {
         wl_display_cancel_read(g_display);
     }
 
-    if (r > 0 && nfds == 2 && (pfds[1].revents & POLLIN)) {
+    if (r > 0 && idx_fd1 >= 0 && (pfds[idx_fd1].revents & POLLIN)) {
         wl_event_t dev = { .kind = EV_DBUS, .surface = -1 };
         push_event(dev);
+    }
+    if (r > 0 && idx_fd2 >= 0 && (pfds[idx_fd2].revents & POLLIN)) {
+        wl_event_t tev = { .kind = EV_TRAY, .surface = -1 };
+        push_event(tev);
     }
 
     if (g_sig_quit) { ev->kind = EV_CLOSE; ev->surface = -1; return 1; }

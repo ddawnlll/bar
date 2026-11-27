@@ -250,7 +250,31 @@ fn draw_bar(st: BarState&) {
     let mem_w = bridge::wl_measure_text(mem_buf, 1, 10, false) + 14;
     rx -= mem_w;
     let mem_x = rx;
-    rx -= 10;
+    rx -= 6;
+
+    // System Tray (background/hidden apps like Discord via StatusNotifierItem)
+    let tray_n = bridge::sys_tray_count();
+    var tray_xs: i32[32] = [0; 32];
+    var tray_ws: i32[32] = [0; 32];
+    var tray_div_x: i32 = -1;
+    if tray_n > 0 {
+        tray_div_x = rx;
+        rx -= 6;
+        var ti = tray_n - 1;
+        while ti >= 0 {
+            if ti < 32 {
+                let tlbl = bridge::cstr(bridge::sys_tray_label(ti));
+                var tw = bridge::wl_measure_text(tlbl, 0, 10, false) + 22;
+                if tw > 110 { tw = 110; }
+                rx -= tw;
+                tray_xs[ti] = rx;
+                tray_ws[ti] = tw;
+                rx -= 4;
+            }
+            ti -= 1;
+        }
+    }
+    rx -= 6;
 
     // 4. Taskbar (running applications, text-first)
     let tl_n = bridge::wl_toplevel_count();
@@ -303,6 +327,29 @@ fn draw_bar(st: BarState&) {
     }
 
     // 5. Draw right-side controls
+    // System Tray items
+    if tray_n > 0 {
+        for ti: i32 in 0..tray_n {
+            if ti >= 32 { break; }
+            let tx = tray_xs[ti];
+            let tw = tray_ws[ti];
+            let thov = util::in_rect(st.hover_x, st.hover_y, tx, pad_y, tw, btn_h);
+            bridge::wl_set_color(if thov { th.hover } else { th.surface });
+            bridge::wl_fill_rounded(tx, pad_y, tw, btn_h, 2);
+            // Small sage dot indicating background tray app
+            bridge::wl_set_color(th.ok);
+            bridge::wl_fill_rounded(tx + 7, pad_y + (btn_h - 6) / 2, 6, 6, 3);
+            let tlbl = bridge::cstr(bridge::sys_tray_label(ti));
+            bridge::wl_set_color(if thov { th.fg_bright } else { th.fg });
+            bridge::wl_draw_text(tlbl, tx + 17, text_y, tw - 22, 0, 10, false, 0);
+            st.hits.push(HitBox { x: tx, y: pad_y, w: tw, h: btn_h, kind: 11, index: ti });
+        }
+        if tray_div_x > 0 {
+            bridge::wl_set_color(th.border);
+            bridge::wl_fill_rect(tray_div_x, 8, 1, h - 16);
+        }
+    }
+
     // Mem
     if util::in_rect(st.hover_x, st.hover_y, mem_x, pad_y, mem_w, btn_h) {
         bridge::wl_set_color(th.hover);
@@ -785,6 +832,9 @@ fn handle_bar_click(st: BarState&, x: i32, y: i32, btn: i32) {
                 bridge::sys_spawn_self("settings");
             } else if hb.kind == 10 { // Power
                 open_popup(st, POP_POWER, 6, true);
+            } else if hb.kind == 11 { // System Tray item
+                if st.popup != POP_NONE { close_popup(st); }
+                bridge::sys_tray_click(hb.index, x, y, btn);
             }
             return;
         }
@@ -958,6 +1008,8 @@ fn run(edge_top: i32) {
     }
     let dbus_fd = bridge::sys_dbus_init();
     if dbus_fd >= 0 { bridge::wl_set_extra_fd(dbus_fd); }
+    let tray_fd = bridge::sys_tray_init();
+    if tray_fd >= 0 { bridge::wl_set_extra_fd2(tray_fd); }
 
     var st = default<BarState>();
     st.theme_id = bridge::sys_cfg_read_theme();
@@ -1020,6 +1072,10 @@ fn run(edge_top: i32) {
                 bridge::sys_bt_refresh();
                 draw_bar(st);
                 if st.popup == POP_NET { draw_popup(st); }
+            }
+        } else if ev.kind == bridge::EV_TRAY {
+            if bridge::sys_tray_dispatch() {
+                draw_bar(st);
             }
         } else if ev.kind == bridge::EV_TIMER {
             bridge::sys_get_time(st.time);
@@ -1120,6 +1176,7 @@ fn run(edge_top: i32) {
         }
     }
 
+    bridge::sys_tray_shutdown();
     bridge::sys_dbus_shutdown();
     bridge::wl_shutdown();
 }

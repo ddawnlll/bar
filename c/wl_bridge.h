@@ -31,6 +31,7 @@ typedef struct {
 #define EV_SIGNAL        13
 #define EV_DBUS          14
 #define EV_SIGUSR2       15
+#define EV_TRAY          16
 
 /* Pointer buttons */
 #define BTN_LEFT   272
@@ -68,6 +69,7 @@ typedef struct {
 bool wl_init(bool need_toplevel, bool need_workspace, bool need_output);
 void wl_shutdown(void);
 void wl_set_extra_fd(int32_t fd);
+void wl_set_extra_fd2(int32_t fd);
 int32_t wl_poll_event(wl_event_t *ev, int32_t timeout_ms);
 void wl_request_redraw(int32_t surface);
 int32_t wl_get_width(int32_t surface);
