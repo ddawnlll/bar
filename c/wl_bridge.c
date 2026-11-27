@@ -25,6 +25,7 @@
 #include "proto/wlr-foreign-toplevel-management-unstable-v1-client-protocol.h"
 #include "proto/ext-workspace-v1-client-protocol.h"
 #include "proto/wlr-output-management-unstable-v1-client-protocol.h"
+#include "proto/cursor-shape-v1-client-protocol.h"
 
 /* ---- Event ring queue ---- */
 #define EV_Q_CAP 256
@@ -176,6 +177,8 @@ static struct wl_output *g_output = NULL;
 static struct zwlr_layer_shell_v1 *g_layer_shell = NULL;
 static struct xdg_wm_base *g_xdg_wm = NULL;
 static struct zxdg_decoration_manager_v1 *g_deco_mgr = NULL;
+static struct wp_cursor_shape_manager_v1 *g_cursor_mgr = NULL;
+static struct wp_cursor_shape_device_v1 *g_cursor_dev = NULL;
 
 static bool g_want_toplevel = false;
 static bool g_want_workspace = false;
@@ -499,7 +502,13 @@ static const struct wl_output_listener g_out_listener = {
 /* ---- wl_pointer ---- */
 static void ptr_enter(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surface *s,
                       wl_fixed_t sx, wl_fixed_t sy) {
-    (void)d; (void)p; (void)serial;
+    (void)d; (void)p;
+    if (g_cursor_mgr && !g_cursor_dev && g_pointer) {
+        g_cursor_dev = wp_cursor_shape_manager_v1_get_pointer(g_cursor_mgr, g_pointer);
+    }
+    if (g_cursor_dev) {
+        wp_cursor_shape_device_v1_set_shape(g_cursor_dev, serial, WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT);
+    }
     g_pointer_surf = find_surface_idx(s);
     g_pointer_x = wl_fixed_to_int(sx);
     g_pointer_y = wl_fixed_to_int(sy);
@@ -666,6 +675,8 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
         xdg_wm_base_add_listener(g_xdg_wm, &g_xdg_wm_listener, NULL);
     } else if (strcmp(iface, zxdg_decoration_manager_v1_interface.name) == 0) {
         g_deco_mgr = wl_registry_bind(reg, name, &zxdg_decoration_manager_v1_interface, 1);
+    } else if (strcmp(iface, wp_cursor_shape_manager_v1_interface.name) == 0) {
+        g_cursor_mgr = wl_registry_bind(reg, name, &wp_cursor_shape_manager_v1_interface, 1);
     } else if (g_want_toplevel && strcmp(iface, zwlr_foreign_toplevel_manager_v1_interface.name) == 0) {
         g_toplevel_mgr = wl_registry_bind(reg, name, &zwlr_foreign_toplevel_manager_v1_interface, ver < 3 ? ver : 3);
         zwlr_foreign_toplevel_manager_v1_add_listener(g_toplevel_mgr, &g_tl_mgr_listener, NULL);
@@ -800,6 +811,8 @@ void wl_shutdown(void) {
     if (g_xkb_state) { xkb_state_unref(g_xkb_state); g_xkb_state = NULL; }
     if (g_xkb_keymap) { xkb_keymap_unref(g_xkb_keymap); g_xkb_keymap = NULL; }
     if (g_xkb_ctx) { xkb_context_unref(g_xkb_ctx); g_xkb_ctx = NULL; }
+    if (g_cursor_dev) { wp_cursor_shape_device_v1_destroy(g_cursor_dev); g_cursor_dev = NULL; }
+    if (g_cursor_mgr) { wp_cursor_shape_manager_v1_destroy(g_cursor_mgr); g_cursor_mgr = NULL; }
     if (g_display) { wl_display_disconnect(g_display); g_display = NULL; }
 }
 

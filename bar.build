@@ -7,6 +7,8 @@ c_sources = [
     "c/proto/wlr-foreign-toplevel-management-unstable-v1-protocol.c",
     "c/proto/ext-workspace-v1-protocol.c",
     "c/proto/wlr-output-management-unstable-v1-protocol.c",
+    "c/proto/tablet-unstable-v2-protocol.c",
+    "c/proto/cursor-shape-v1-protocol.c",
 ];
 
 c_include = [
