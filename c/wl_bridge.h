@@ -1,0 +1,102 @@
+#ifndef WL_BRIDGE_H
+#define WL_BRIDGE_H
+
+#include <stdint.h>
+#include <stdbool.h>
+
+typedef struct {
+    const uint8_t *data;
+    int64_t len;
+} gs_str_t;
+
+typedef struct {
+    uint8_t *data;
+    int64_t len;
+} gs_mut_str_t;
+
+/* Surface kinds */
+#define SURF_BAR    0
+#define SURF_POPUP  1
+#define SURF_WINDOW 2
+
+/* Event types */
+#define EV_NONE          0
+#define EV_REDRAW        1
+#define EV_POINTER_MOVE  2
+#define EV_POINTER_DOWN  3
+#define EV_POINTER_UP    4
+#define EV_POINTER_LEAVE 5
+#define EV_SCROLL        6
+#define EV_KEY           7
+#define EV_CLOSE         8
+#define EV_TOPLEVEL      9
+#define EV_WORKSPACE     10
+#define EV_OUTPUT        11
+#define EV_TIMER         12
+#define EV_SIGNAL        13
+#define EV_AUDIO         14
+#define EV_NET           15
+
+/* Pointer buttons */
+#define BTN_LEFT   272
+#define BTN_RIGHT  273
+#define BTN_MIDDLE 274
+
+/* Key codes (special keys; printable ASCII/UTF-8 goes in utf8) */
+#define KEY_BACKSPACE 1
+#define KEY_ENTER     2
+#define KEY_ESCAPE    3
+#define KEY_TAB       4
+#define KEY_UP        5
+#define KEY_DOWN      6
+#define KEY_LEFT      7
+#define KEY_RIGHT     8
+#define KEY_DELETE    9
+#define KEY_HOME      10
+#define KEY_END       11
+#define KEY_PGUP      12
+#define KEY_PGDN      13
+
+typedef struct {
+    int32_t kind;
+    int32_t surface;
+    int32_t x;
+    int32_t y;
+    int32_t button;
+    int32_t delta;
+    int32_t key;
+    int32_t mods;
+    uint32_t unicode;
+} wl_event_t;
+
+/* Core lifecycle */
+bool wl_init(bool need_toplevel, bool need_workspace, bool need_output);
+void wl_shutdown(void);
+int32_t wl_poll_event(wl_event_t *ev, int32_t timeout_ms);
+void wl_request_redraw(int32_t surface);
+int32_t wl_get_width(int32_t surface);
+int32_t wl_get_height(int32_t surface);
+int32_t wl_get_output_width(void);
+int32_t wl_get_output_height(void);
+
+/* Surfaces */
+bool wl_create_bar(int32_t height, int32_t edge_top);
+bool wl_open_popup(int32_t x, int32_t y, int32_t w, int32_t h, bool anchor_right, bool keyboard);
+void wl_close_popup(void);
+bool wl_popup_is_open(void);
+bool wl_create_window(gs_str_t title, gs_str_t app_id, int32_t w, int32_t h);
+
+/* Drawing (Cairo + Pango on SHM buffer) */
+bool wl_begin_draw(int32_t surface);
+void wl_end_draw(int32_t surface);
+void wl_set_color(uint32_t rgba);
+void wl_fill_rect(int32_t x, int32_t y, int32_t w, int32_t h);
+void wl_fill_rounded(int32_t x, int32_t y, int32_t w, int32_t h, int32_t r);
+void wl_stroke_rect(int32_t x, int32_t y, int32_t w, int32_t h, double lw);
+void wl_draw_line(double x1, double y1, double x2, double y2, double lw);
+void wl_clip(int32_t x, int32_t y, int32_t w, int32_t h);
+void wl_unclip(void);
+void wl_draw_text(gs_str_t text, int32_t x, int32_t y, int32_t max_w, int32_t mono, int32_t size_pt, bool bold, int32_t align);
+int32_t wl_measure_text(gs_str_t text, int32_t mono, int32_t size_pt, bool bold);
+
+#endif

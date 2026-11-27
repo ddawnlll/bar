@@ -1,0 +1,36 @@
+c_sources = [
+    "c/wl_bridge.c",
+    "c/proto/xdg-shell-protocol.c",
+    "c/proto/xdg-decoration-unstable-v1-protocol.c",
+    "c/proto/wlr-layer-shell-unstable-v1-protocol.c",
+    "c/proto/wlr-foreign-toplevel-management-unstable-v1-protocol.c",
+    "c/proto/ext-workspace-v1-protocol.c",
+    "c/proto/wlr-output-management-unstable-v1-protocol.c",
+];
+
+c_include = [
+    "c",
+    "c/proto",
+    "/usr/include/pango-1.0",
+    "/usr/include/cairo",
+    "/usr/include/pixman-1",
+    "/usr/include/harfbuzz",
+    "/usr/include/freetype2",
+    "/usr/include/glib-2.0",
+    "/usr/lib/glib-2.0/include",
+    "/usr/include/dbus-1.0",
+    "/usr/lib/dbus-1.0/include",
+];
+
+c_libs = [
+    "wayland-client",
+    "pangocairo-1.0",
+    "pango-1.0",
+    "cairo",
+    "gobject-2.0",
+    "glib-2.0",
+    "xkbcommon",
+    "m",
+];
+
+output = "bar";
