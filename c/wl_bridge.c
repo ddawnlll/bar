@@ -16,8 +16,8 @@
 
 #include <wayland-client.h>
 #include <xkbcommon/xkbcommon.h>
-#include <cairo/cairo.h>
-#include <pango/pangocairo.h>
+#include <ft2build.h>
+#include FT_FREETYPE_H
 
 #include "proto/xdg-shell-client-protocol.h"
 #include "proto/xdg-decoration-unstable-v1-client-protocol.h"
@@ -27,7 +27,7 @@
 #include "proto/wlr-output-management-unstable-v1-client-protocol.h"
 
 /* ---- Event ring queue ---- */
-#define EV_Q_CAP 128
+#define EV_Q_CAP 256
 static wl_event_t g_evq[EV_Q_CAP];
 static int g_evq_head = 0;
 static int g_evq_tail = 0;
@@ -48,22 +48,21 @@ static bool pop_event(wl_event_t *out) {
 
 /* ---- Signal handling ---- */
 static volatile sig_atomic_t g_sig_reload = 0;
+static volatile sig_atomic_t g_sig_usr2 = 0;
 static volatile sig_atomic_t g_sig_quit = 0;
 
 static void handle_sigusr1(int sig) { (void)sig; g_sig_reload = 1; }
+static void handle_sigusr2(int sig) { (void)sig; g_sig_usr2 = 1; }
 static void handle_sigterm(int sig) { (void)sig; g_sig_quit = 1; }
 
 /* ---- SHM Buffer ---- */
 typedef struct {
     struct wl_buffer *buffer;
-    void *data;
+    uint32_t *pixels;
     size_t size;
     int32_t width;
     int32_t height;
-    int32_t stride;
     bool busy;
-    cairo_surface_t *cairo_surf;
-    cairo_t *cr;
 } shm_buf_t;
 
 static void shm_buf_release(void *data, struct wl_buffer *wl_buffer) {
@@ -71,26 +70,18 @@ static void shm_buf_release(void *data, struct wl_buffer *wl_buffer) {
     shm_buf_t *b = (shm_buf_t *)data;
     b->busy = false;
 }
-
-static const struct wl_buffer_listener g_buf_listener = {
-    .release = shm_buf_release,
-};
+static const struct wl_buffer_listener g_buf_listener = { .release = shm_buf_release };
 
 static void shm_buf_destroy(shm_buf_t *b) {
-    if (b->cr) { cairo_destroy(b->cr); b->cr = NULL; }
-    if (b->cairo_surf) { cairo_surface_destroy(b->cairo_surf); b->cairo_surf = NULL; }
     if (b->buffer) { wl_buffer_destroy(b->buffer); b->buffer = NULL; }
-    if (b->data && b->data != MAP_FAILED) { munmap(b->data, b->size); b->data = NULL; }
+    if (b->pixels && b->pixels != MAP_FAILED) { munmap(b->pixels, b->size); b->pixels = NULL; }
     b->size = 0; b->width = 0; b->height = 0; b->busy = false;
 }
 
 static int create_shm_file(size_t size) {
     int fd = memfd_create("bar-shm", MFD_CLOEXEC);
     if (fd < 0) return -1;
-    if (ftruncate(fd, (off_t)size) < 0) {
-        close(fd);
-        return -1;
-    }
+    if (ftruncate(fd, (off_t)size) < 0) { close(fd); return -1; }
     return fd;
 }
 
@@ -98,7 +89,6 @@ static int create_shm_file(size_t size) {
 typedef struct {
     bool active;
     bool configured;
-    bool needs_redraw;
     int32_t width;
     int32_t height;
     struct wl_surface *wl_surf;
@@ -109,6 +99,61 @@ typedef struct {
     shm_buf_t bufs[2];
     int cur_buf;
 } ui_surface_t;
+
+/* ---- Foreign Toplevels ---- */
+#define MAX_TOPLEVELS 64
+typedef struct {
+    bool used;
+    struct zwlr_foreign_toplevel_handle_v1 *handle;
+    char title[256];
+    char app_id[128];
+    int32_t state; /* bit0: active, bit1: minimized, bit2: maximized, bit3: fullscreen */
+    int32_t pending_state;
+    char pending_title[256];
+    char pending_app_id[128];
+} toplevel_t;
+
+static toplevel_t g_toplevels[MAX_TOPLEVELS];
+static struct zwlr_foreign_toplevel_manager_v1 *g_toplevel_mgr = NULL;
+
+/* ---- Workspaces (ext-workspace-v1) ---- */
+#define MAX_WORKSPACES 16
+typedef struct {
+    bool used;
+    struct ext_workspace_handle_v1 *handle;
+    char name[64];
+    int32_t state; /* bit0: active, bit1: urgent, bit2: hidden */
+} workspace_t;
+
+static workspace_t g_workspaces[MAX_WORKSPACES];
+static struct ext_workspace_manager_v1 *g_ws_mgr = NULL;
+
+/* ---- Output Management (wlr-output-management) ---- */
+#define MAX_HEADS 8
+#define MAX_MODES 48
+typedef struct {
+    struct zwlr_output_mode_v1 *handle;
+    int32_t width;
+    int32_t height;
+    int32_t refresh;
+    bool preferred;
+} out_mode_t;
+
+typedef struct {
+    bool used;
+    struct zwlr_output_head_v1 *handle;
+    char name[64];
+    char desc[128];
+    bool enabled;
+    double scale;
+    struct zwlr_output_mode_v1 *current_mode;
+    out_mode_t modes[MAX_MODES];
+    int mode_count;
+} out_head_t;
+
+static out_head_t g_heads[MAX_HEADS];
+static struct zwlr_output_manager_v1 *g_out_mgr = NULL;
+static uint32_t g_out_serial = 0;
 
 /* ---- Global Wayland state ---- */
 static struct wl_display *g_display = NULL;
@@ -123,14 +168,18 @@ static struct zwlr_layer_shell_v1 *g_layer_shell = NULL;
 static struct xdg_wm_base *g_xdg_wm = NULL;
 static struct zxdg_decoration_manager_v1 *g_deco_mgr = NULL;
 
+static bool g_want_toplevel = false;
+static bool g_want_workspace = false;
+static bool g_want_output = false;
+
 static int32_t g_output_w = 1920;
 static int32_t g_output_h = 1080;
+static int32_t g_extra_fd = -1;
 
 static ui_surface_t g_surfs[3];
 static int g_pointer_surf = -1;
 static int32_t g_pointer_x = 0;
 static int32_t g_pointer_y = 0;
-static uint32_t g_last_serial = 0;
 
 /* XKB */
 static struct xkb_context *g_xkb_ctx = NULL;
@@ -138,11 +187,15 @@ static struct xkb_keymap *g_xkb_keymap = NULL;
 static struct xkb_state *g_xkb_state = NULL;
 static int32_t g_key_mods = 0;
 
-/* Cairo / Pango cached font descriptions */
-static cairo_t *g_draw_cr = NULL;
-static PangoLayout *g_measure_layout = NULL;
-static cairo_surface_t *g_measure_surf = NULL;
-static cairo_t *g_measure_cr = NULL;
+/* FreeType2 */
+static FT_Library g_ft = NULL;
+static FT_Face g_faces[4] = { NULL, NULL, NULL, NULL }; /* 0: sans, 1: sans-bold, 2: mono, 3: mono-bold */
+
+/* Current draw state */
+static uint32_t *g_pix = NULL;
+static int32_t g_dw = 0, g_dh = 0;
+static int32_t g_cx0 = 0, g_cy0 = 0, g_cx1 = 0, g_cy1 = 0;
+static uint8_t g_cr = 255, g_cg = 255, g_cb = 255, g_ca = 255;
 
 static bool shm_buf_ensure(shm_buf_t *b, int32_t w, int32_t h) {
     if (b->buffer && b->width == w && b->height == h) return true;
@@ -161,15 +214,11 @@ static bool shm_buf_ensure(shm_buf_t *b, int32_t w, int32_t h) {
     wl_shm_pool_destroy(pool);
     if (!b->buffer) { munmap(data, size); return false; }
     wl_buffer_add_listener(b->buffer, &g_buf_listener, b);
-    b->data = data;
+    b->pixels = (uint32_t *)data;
     b->size = size;
     b->width = w;
     b->height = h;
-    b->stride = stride;
     b->busy = false;
-    b->cairo_surf = cairo_image_surface_create_for_data(
-        (unsigned char *)data, CAIRO_FORMAT_ARGB32, w, h, stride);
-    b->cr = cairo_create(b->cairo_surf);
     return true;
 }
 
@@ -180,6 +229,246 @@ static int find_surface_idx(struct wl_surface *s) {
     return -1;
 }
 
+/* ---- Foreign Toplevel Listeners ---- */
+static void tl_title(void *data, struct zwlr_foreign_toplevel_handle_v1 *h, const char *title) {
+    (void)h;
+    toplevel_t *t = (toplevel_t *)data;
+    snprintf(t->pending_title, sizeof(t->pending_title), "%s", title ? title : "");
+}
+static void tl_app_id(void *data, struct zwlr_foreign_toplevel_handle_v1 *h, const char *app_id) {
+    (void)h;
+    toplevel_t *t = (toplevel_t *)data;
+    snprintf(t->pending_app_id, sizeof(t->pending_app_id), "%s", app_id ? app_id : "");
+}
+static void tl_output_enter(void *d, struct zwlr_foreign_toplevel_handle_v1 *h, struct wl_output *o) { (void)d; (void)h; (void)o; }
+static void tl_output_leave(void *d, struct zwlr_foreign_toplevel_handle_v1 *h, struct wl_output *o) { (void)d; (void)h; (void)o; }
+static void tl_state(void *data, struct zwlr_foreign_toplevel_handle_v1 *h, struct wl_array *arr) {
+    (void)h;
+    toplevel_t *t = (toplevel_t *)data;
+    int32_t st = 0;
+    uint32_t *p;
+    wl_array_for_each(p, arr) {
+        if (*p == ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_ACTIVATED) st |= 1;
+        else if (*p == ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_MINIMIZED) st |= 2;
+        else if (*p == ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_MAXIMIZED) st |= 4;
+        else if (*p == ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_FULLSCREEN) st |= 8;
+    }
+    t->pending_state = st;
+}
+static void tl_done(void *data, struct zwlr_foreign_toplevel_handle_v1 *h) {
+    (void)h;
+    toplevel_t *t = (toplevel_t *)data;
+    memcpy(t->title, t->pending_title, sizeof(t->title));
+    memcpy(t->app_id, t->pending_app_id, sizeof(t->app_id));
+    t->state = t->pending_state;
+    wl_event_t ev = { .kind = EV_TOPLEVEL, .surface = SURF_BAR };
+    push_event(ev);
+}
+static void tl_closed(void *data, struct zwlr_foreign_toplevel_handle_v1 *h) {
+    toplevel_t *t = (toplevel_t *)data;
+    zwlr_foreign_toplevel_handle_v1_destroy(h);
+    memset(t, 0, sizeof(*t));
+    wl_event_t ev = { .kind = EV_TOPLEVEL, .surface = SURF_BAR };
+    push_event(ev);
+}
+static void tl_parent(void *d, struct zwlr_foreign_toplevel_handle_v1 *h, struct zwlr_foreign_toplevel_handle_v1 *p) {
+    (void)d; (void)h; (void)p;
+}
+
+static const struct zwlr_foreign_toplevel_handle_v1_listener g_tl_handle_listener = {
+    .title = tl_title, .app_id = tl_app_id,
+    .output_enter = tl_output_enter, .output_leave = tl_output_leave,
+    .state = tl_state, .done = tl_done, .closed = tl_closed, .parent = tl_parent,
+};
+
+static void tl_mgr_toplevel(void *d, struct zwlr_foreign_toplevel_manager_v1 *m,
+                            struct zwlr_foreign_toplevel_handle_v1 *h) {
+    (void)d; (void)m;
+    for (int i = 0; i < MAX_TOPLEVELS; i++) {
+        if (!g_toplevels[i].used) {
+            memset(&g_toplevels[i], 0, sizeof(g_toplevels[i]));
+            g_toplevels[i].used = true;
+            g_toplevels[i].handle = h;
+            zwlr_foreign_toplevel_handle_v1_add_listener(h, &g_tl_handle_listener, &g_toplevels[i]);
+            return;
+        }
+    }
+    zwlr_foreign_toplevel_handle_v1_destroy(h);
+}
+static void tl_mgr_finished(void *d, struct zwlr_foreign_toplevel_manager_v1 *m) { (void)d; (void)m; }
+static const struct zwlr_foreign_toplevel_manager_v1_listener g_tl_mgr_listener = {
+    .toplevel = tl_mgr_toplevel, .finished = tl_mgr_finished,
+};
+
+/* ---- Workspace Listeners (ext-workspace-v1) ---- */
+static void ws_id(void *d, struct ext_workspace_handle_v1 *h, const char *id) { (void)d; (void)h; (void)id; }
+static void ws_name(void *d, struct ext_workspace_handle_v1 *h, const char *name) {
+    (void)h;
+    workspace_t *w = (workspace_t *)d;
+    snprintf(w->name, sizeof(w->name), "%s", name ? name : "");
+}
+static void ws_coords(void *d, struct ext_workspace_handle_v1 *h, struct wl_array *c) { (void)d; (void)h; (void)c; }
+static void ws_state(void *d, struct ext_workspace_handle_v1 *h, uint32_t st) {
+    (void)h;
+    workspace_t *w = (workspace_t *)d;
+    int32_t s = 0;
+    if (st & EXT_WORKSPACE_HANDLE_V1_STATE_ACTIVE) s |= 1;
+    if (st & EXT_WORKSPACE_HANDLE_V1_STATE_URGENT) s |= 2;
+    if (st & EXT_WORKSPACE_HANDLE_V1_STATE_HIDDEN) s |= 4;
+    w->state = s;
+}
+static void ws_caps(void *d, struct ext_workspace_handle_v1 *h, uint32_t c) { (void)d; (void)h; (void)c; }
+static void ws_removed(void *d, struct ext_workspace_handle_v1 *h) {
+    workspace_t *w = (workspace_t *)d;
+    ext_workspace_handle_v1_destroy(h);
+    memset(w, 0, sizeof(*w));
+}
+static const struct ext_workspace_handle_v1_listener g_ws_handle_listener = {
+    .id = ws_id, .name = ws_name, .coordinates = ws_coords,
+    .state = ws_state, .capabilities = ws_caps, .removed = ws_removed,
+};
+
+static void wsg_caps(void *d, struct ext_workspace_group_handle_v1 *g, uint32_t c) { (void)d; (void)g; (void)c; }
+static void wsg_out_enter(void *d, struct ext_workspace_group_handle_v1 *g, struct wl_output *o) { (void)d; (void)g; (void)o; }
+static void wsg_out_leave(void *d, struct ext_workspace_group_handle_v1 *g, struct wl_output *o) { (void)d; (void)g; (void)o; }
+static void wsg_ws_enter(void *d, struct ext_workspace_group_handle_v1 *g, struct ext_workspace_handle_v1 *w) { (void)d; (void)g; (void)w; }
+static void wsg_ws_leave(void *d, struct ext_workspace_group_handle_v1 *g, struct ext_workspace_handle_v1 *w) { (void)d; (void)g; (void)w; }
+static void wsg_removed(void *d, struct ext_workspace_group_handle_v1 *g) { (void)d; ext_workspace_group_handle_v1_destroy(g); }
+static const struct ext_workspace_group_handle_v1_listener g_wsg_listener = {
+    .capabilities = wsg_caps, .output_enter = wsg_out_enter, .output_leave = wsg_out_leave,
+    .workspace_enter = wsg_ws_enter, .workspace_leave = wsg_ws_leave, .removed = wsg_removed,
+};
+
+static void ws_mgr_group(void *d, struct ext_workspace_manager_v1 *m, struct ext_workspace_group_handle_v1 *g) {
+    (void)d; (void)m;
+    ext_workspace_group_handle_v1_add_listener(g, &g_wsg_listener, NULL);
+}
+static void ws_mgr_workspace(void *d, struct ext_workspace_manager_v1 *m, struct ext_workspace_handle_v1 *h) {
+    (void)d; (void)m;
+    for (int i = 0; i < MAX_WORKSPACES; i++) {
+        if (!g_workspaces[i].used) {
+            memset(&g_workspaces[i], 0, sizeof(g_workspaces[i]));
+            g_workspaces[i].used = true;
+            g_workspaces[i].handle = h;
+            ext_workspace_handle_v1_add_listener(h, &g_ws_handle_listener, &g_workspaces[i]);
+            return;
+        }
+    }
+    ext_workspace_handle_v1_destroy(h);
+}
+static void ws_mgr_done(void *d, struct ext_workspace_manager_v1 *m) {
+    (void)d; (void)m;
+    wl_event_t ev = { .kind = EV_WORKSPACE, .surface = SURF_BAR };
+    push_event(ev);
+}
+static void ws_mgr_finished(void *d, struct ext_workspace_manager_v1 *m) { (void)d; (void)m; }
+static const struct ext_workspace_manager_v1_listener g_ws_mgr_listener = {
+    .workspace_group = ws_mgr_group, .workspace = ws_mgr_workspace,
+    .done = ws_mgr_done, .finished = ws_mgr_finished,
+};
+
+/* ---- Output Management Listeners (wlr-output-management) ---- */
+static void om_size(void *d, struct zwlr_output_mode_v1 *m, int32_t w, int32_t h) {
+    (void)m; out_mode_t *om = (out_mode_t *)d; om->width = w; om->height = h;
+}
+static void om_refresh(void *d, struct zwlr_output_mode_v1 *m, int32_t r) {
+    (void)m; out_mode_t *om = (out_mode_t *)d; om->refresh = r;
+}
+static void om_preferred(void *d, struct zwlr_output_mode_v1 *m) {
+    (void)m; out_mode_t *om = (out_mode_t *)d; om->preferred = true;
+}
+static void om_finished(void *d, struct zwlr_output_mode_v1 *m) {
+    (void)d; zwlr_output_mode_v1_destroy(m);
+}
+static const struct zwlr_output_mode_v1_listener g_om_listener = {
+    .size = om_size, .refresh = om_refresh, .preferred = om_preferred, .finished = om_finished,
+};
+
+static void oh_name(void *d, struct zwlr_output_head_v1 *h, const char *n) {
+    (void)h; out_head_t *oh = (out_head_t *)d; snprintf(oh->name, sizeof(oh->name), "%s", n ? n : "");
+}
+static void oh_desc(void *d, struct zwlr_output_head_v1 *h, const char *desc) {
+    (void)h; out_head_t *oh = (out_head_t *)d; snprintf(oh->desc, sizeof(oh->desc), "%s", desc ? desc : "");
+}
+static void oh_phys(void *d, struct zwlr_output_head_v1 *h, int32_t w, int32_t ht) { (void)d; (void)h; (void)w; (void)ht; }
+static void oh_mode(void *d, struct zwlr_output_head_v1 *h, struct zwlr_output_mode_v1 *m) {
+    (void)h;
+    out_head_t *oh = (out_head_t *)d;
+    if (oh->mode_count < MAX_MODES) {
+        out_mode_t *om = &oh->modes[oh->mode_count++];
+        memset(om, 0, sizeof(*om));
+        om->handle = m;
+        zwlr_output_mode_v1_add_listener(m, &g_om_listener, om);
+    }
+}
+static void oh_enabled(void *d, struct zwlr_output_head_v1 *h, int32_t en) {
+    (void)h; ((out_head_t *)d)->enabled = (en != 0);
+}
+static void oh_cur_mode(void *d, struct zwlr_output_head_v1 *h, struct zwlr_output_mode_v1 *m) {
+    (void)h; ((out_head_t *)d)->current_mode = m;
+}
+static void oh_pos(void *d, struct zwlr_output_head_v1 *h, int32_t x, int32_t y) { (void)d; (void)h; (void)x; (void)y; }
+static void oh_transform(void *d, struct zwlr_output_head_v1 *h, int32_t t) { (void)d; (void)h; (void)t; }
+static void oh_scale(void *d, struct zwlr_output_head_v1 *h, wl_fixed_t s) {
+    (void)h; ((out_head_t *)d)->scale = wl_fixed_to_double(s);
+}
+static void oh_finished(void *d, struct zwlr_output_head_v1 *h) {
+    out_head_t *oh = (out_head_t *)d;
+    zwlr_output_head_v1_destroy(h);
+    memset(oh, 0, sizeof(*oh));
+}
+static void oh_make(void *d, struct zwlr_output_head_v1 *h, const char *m) { (void)d; (void)h; (void)m; }
+static void oh_model(void *d, struct zwlr_output_head_v1 *h, const char *m) { (void)d; (void)h; (void)m; }
+static void oh_serial(void *d, struct zwlr_output_head_v1 *h, const char *s) { (void)d; (void)h; (void)s; }
+static void oh_adaptive(void *d, struct zwlr_output_head_v1 *h, uint32_t st) { (void)d; (void)h; (void)st; }
+
+static const struct zwlr_output_head_v1_listener g_oh_listener = {
+    .name = oh_name, .description = oh_desc, .physical_size = oh_phys,
+    .mode = oh_mode, .enabled = oh_enabled, .current_mode = oh_cur_mode,
+    .position = oh_pos, .transform = oh_transform, .scale = oh_scale,
+    .finished = oh_finished, .make = oh_make, .model = oh_model,
+    .serial_number = oh_serial, .adaptive_sync = oh_adaptive,
+};
+
+static void out_mgr_head(void *d, struct zwlr_output_manager_v1 *m, struct zwlr_output_head_v1 *h) {
+    (void)d; (void)m;
+    for (int i = 0; i < MAX_HEADS; i++) {
+        if (!g_heads[i].used) {
+            memset(&g_heads[i], 0, sizeof(g_heads[i]));
+            g_heads[i].used = true;
+            g_heads[i].handle = h;
+            g_heads[i].scale = 1.0;
+            zwlr_output_head_v1_add_listener(h, &g_oh_listener, &g_heads[i]);
+            return;
+        }
+    }
+    zwlr_output_head_v1_destroy(h);
+}
+static void out_mgr_done(void *d, struct zwlr_output_manager_v1 *m, uint32_t serial) {
+    (void)d; (void)m;
+    g_out_serial = serial;
+    wl_event_t ev = { .kind = EV_OUTPUT, .surface = SURF_WINDOW };
+    push_event(ev);
+}
+static void out_mgr_finished(void *d, struct zwlr_output_manager_v1 *m) { (void)d; (void)m; }
+static const struct zwlr_output_manager_v1_listener g_out_mgr_listener = {
+    .head = out_mgr_head, .done = out_mgr_done, .finished = out_mgr_finished,
+};
+
+static int g_cfg_result = 0;
+static void cfg_succeeded(void *d, struct zwlr_output_configuration_v1 *c) {
+    (void)d; g_cfg_result = 1; zwlr_output_configuration_v1_destroy(c);
+}
+static void cfg_failed(void *d, struct zwlr_output_configuration_v1 *c) {
+    (void)d; g_cfg_result = -1; zwlr_output_configuration_v1_destroy(c);
+}
+static void cfg_cancelled(void *d, struct zwlr_output_configuration_v1 *c) {
+    (void)d; g_cfg_result = -1; zwlr_output_configuration_v1_destroy(c);
+}
+static const struct zwlr_output_configuration_v1_listener g_cfg_listener = {
+    .succeeded = cfg_succeeded, .failed = cfg_failed, .cancelled = cfg_cancelled,
+};
+
 /* ---- wl_output ---- */
 static void out_geometry(void *d, struct wl_output *o, int32_t x, int32_t y, int32_t pw, int32_t ph,
                          int32_t sub, const char *make, const char *model, int32_t tr) {
@@ -187,10 +476,7 @@ static void out_geometry(void *d, struct wl_output *o, int32_t x, int32_t y, int
 }
 static void out_mode(void *d, struct wl_output *o, uint32_t flags, int32_t w, int32_t h, int32_t r) {
     (void)d; (void)o; (void)r;
-    if (flags & WL_OUTPUT_MODE_CURRENT) {
-        g_output_w = w;
-        g_output_h = h;
-    }
+    if (flags & WL_OUTPUT_MODE_CURRENT) { g_output_w = w; g_output_h = h; }
 }
 static void out_done(void *d, struct wl_output *o) { (void)d; (void)o; }
 static void out_scale(void *d, struct wl_output *o, int32_t f) { (void)d; (void)o; (void)f; }
@@ -204,8 +490,7 @@ static const struct wl_output_listener g_out_listener = {
 /* ---- wl_pointer ---- */
 static void ptr_enter(void *d, struct wl_pointer *p, uint32_t serial, struct wl_surface *s,
                       wl_fixed_t sx, wl_fixed_t sy) {
-    (void)d; (void)p;
-    g_last_serial = serial;
+    (void)d; (void)p; (void)serial;
     g_pointer_surf = find_surface_idx(s);
     g_pointer_x = wl_fixed_to_int(sx);
     g_pointer_y = wl_fixed_to_int(sy);
@@ -233,8 +518,7 @@ static void ptr_motion(void *d, struct wl_pointer *p, uint32_t time, wl_fixed_t 
     }
 }
 static void ptr_button(void *d, struct wl_pointer *p, uint32_t serial, uint32_t time, uint32_t btn, uint32_t state) {
-    (void)d; (void)p; (void)time;
-    g_last_serial = serial;
+    (void)d; (void)p; (void)serial; (void)time;
     if (g_pointer_surf >= 0) {
         wl_event_t ev = {
             .kind = (state == WL_POINTER_BUTTON_STATE_PRESSED) ? EV_POINTER_DOWN : EV_POINTER_UP,
@@ -283,15 +567,14 @@ static void kb_keymap(void *d, struct wl_keyboard *kb, uint32_t fmt, int32_t fd,
     munmap(map, size);
     if (g_xkb_keymap) g_xkb_state = xkb_state_new(g_xkb_keymap);
 }
-static void kb_enter(void *d, struct wl_keyboard *kb, uint32_t serial, struct wl_surface *s, struct wl_array *keys) {
-    (void)d; (void)kb; (void)serial; (void)s; (void)keys;
+static void kb_enter(void *d, struct wl_keyboard *kb, uint32_t s, struct wl_surface *sf, struct wl_array *k) {
+    (void)d; (void)kb; (void)s; (void)sf; (void)k;
 }
-static void kb_leave(void *d, struct wl_keyboard *kb, uint32_t serial, struct wl_surface *s) {
-    (void)d; (void)kb; (void)serial; (void)s;
+static void kb_leave(void *d, struct wl_keyboard *kb, uint32_t s, struct wl_surface *sf) {
+    (void)d; (void)kb; (void)s; (void)sf;
 }
 static void kb_key(void *d, struct wl_keyboard *kb, uint32_t serial, uint32_t time, uint32_t key, uint32_t state) {
-    (void)d; (void)kb; (void)time;
-    g_last_serial = serial;
+    (void)d; (void)kb; (void)serial; (void)time;
     if (state != WL_KEYBOARD_KEY_STATE_PRESSED || !g_xkb_state) return;
     xkb_keysym_t sym = xkb_state_key_get_one_sym(g_xkb_state, key + 8);
     uint32_t uni = xkb_state_key_get_utf32(g_xkb_state, key + 8);
@@ -329,9 +612,7 @@ static void kb_modifiers(void *d, struct wl_keyboard *kb, uint32_t serial,
         if (xkb_state_mod_name_is_active(g_xkb_state, XKB_MOD_NAME_ALT, XKB_STATE_MODS_EFFECTIVE) > 0) g_key_mods |= 4;
     }
 }
-static void kb_repeat(void *d, struct wl_keyboard *kb, int32_t rate, int32_t delay) {
-    (void)d; (void)kb; (void)rate; (void)delay;
-}
+static void kb_repeat(void *d, struct wl_keyboard *kb, int32_t r, int32_t dl) { (void)d; (void)kb; (void)r; (void)dl; }
 static const struct wl_keyboard_listener g_kb_listener = {
     .keymap = kb_keymap, .enter = kb_enter, .leave = kb_leave,
     .key = kb_key, .modifiers = kb_modifiers, .repeat_info = kb_repeat,
@@ -353,9 +634,7 @@ static void seat_name(void *d, struct wl_seat *s, const char *n) { (void)d; (voi
 static const struct wl_seat_listener g_seat_listener = { .capabilities = seat_caps, .name = seat_name };
 
 /* ---- xdg_wm_base ---- */
-static void xdg_wm_ping(void *d, struct xdg_wm_base *wm, uint32_t serial) {
-    (void)d; xdg_wm_base_pong(wm, serial);
-}
+static void xdg_wm_ping(void *d, struct xdg_wm_base *wm, uint32_t serial) { (void)d; xdg_wm_base_pong(wm, serial); }
 static const struct xdg_wm_base_listener g_xdg_wm_listener = { .ping = xdg_wm_ping };
 
 /* ---- wl_registry ---- */
@@ -378,12 +657,21 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
         xdg_wm_base_add_listener(g_xdg_wm, &g_xdg_wm_listener, NULL);
     } else if (strcmp(iface, zxdg_decoration_manager_v1_interface.name) == 0) {
         g_deco_mgr = wl_registry_bind(reg, name, &zxdg_decoration_manager_v1_interface, 1);
+    } else if (g_want_toplevel && strcmp(iface, zwlr_foreign_toplevel_manager_v1_interface.name) == 0) {
+        g_toplevel_mgr = wl_registry_bind(reg, name, &zwlr_foreign_toplevel_manager_v1_interface, ver < 3 ? ver : 3);
+        zwlr_foreign_toplevel_manager_v1_add_listener(g_toplevel_mgr, &g_tl_mgr_listener, NULL);
+    } else if (g_want_workspace && strcmp(iface, ext_workspace_manager_v1_interface.name) == 0) {
+        g_ws_mgr = wl_registry_bind(reg, name, &ext_workspace_manager_v1_interface, 1);
+        ext_workspace_manager_v1_add_listener(g_ws_mgr, &g_ws_mgr_listener, NULL);
+    } else if (g_want_output && strcmp(iface, zwlr_output_manager_v1_interface.name) == 0) {
+        g_out_mgr = wl_registry_bind(reg, name, &zwlr_output_manager_v1_interface, ver < 4 ? ver : 4);
+        zwlr_output_manager_v1_add_listener(g_out_mgr, &g_out_mgr_listener, NULL);
     }
 }
 static void reg_remove(void *d, struct wl_registry *r, uint32_t n) { (void)d; (void)r; (void)n; }
 static const struct wl_registry_listener g_reg_listener = { .global = reg_global, .global_remove = reg_remove };
 
-/* ---- Layer surface listener ---- */
+/* ---- Layer & XDG Surface Listeners ---- */
 static void layer_configure(void *data, struct zwlr_layer_surface_v1 *ls, uint32_t serial, uint32_t w, uint32_t h) {
     int idx = (int)(intptr_t)data;
     ui_surface_t *s = &g_surfs[idx];
@@ -391,7 +679,6 @@ static void layer_configure(void *data, struct zwlr_layer_surface_v1 *ls, uint32
     if (w > 0) s->width = (int32_t)w;
     if (h > 0) s->height = (int32_t)h;
     s->configured = true;
-    s->needs_redraw = true;
     wl_event_t ev = { .kind = EV_REDRAW, .surface = idx };
     push_event(ev);
 }
@@ -405,24 +692,21 @@ static const struct zwlr_layer_surface_v1_listener g_layer_listener = {
     .configure = layer_configure, .closed = layer_closed,
 };
 
-/* ---- XDG surface listener ---- */
 static void xdg_surf_configure(void *data, struct xdg_surface *xs, uint32_t serial) {
     int idx = (int)(intptr_t)data;
     ui_surface_t *s = &g_surfs[idx];
     xdg_surface_ack_configure(xs, serial);
     s->configured = true;
-    s->needs_redraw = true;
     wl_event_t ev = { .kind = EV_REDRAW, .surface = idx };
     push_event(ev);
 }
 static const struct xdg_surface_listener g_xdg_surf_listener = { .configure = xdg_surf_configure };
 
-static void xdg_top_configure(void *data, struct xdg_toplevel *xt, int32_t w, int32_t h, struct wl_array *states) {
-    (void)xt; (void)states;
+static void xdg_top_configure(void *data, struct xdg_toplevel *xt, int32_t w, int32_t h, struct wl_array *st) {
+    (void)xt; (void)st;
     int idx = (int)(intptr_t)data;
-    ui_surface_t *s = &g_surfs[idx];
-    if (w > 0) s->width = w;
-    if (h > 0) s->height = h;
+    if (w > 0) g_surfs[idx].width = w;
+    if (h > 0) g_surfs[idx].height = h;
 }
 static void xdg_top_close(void *data, struct xdg_toplevel *xt) {
     (void)xt;
@@ -434,11 +718,37 @@ static const struct xdg_toplevel_listener g_xdg_top_listener = {
     .configure = xdg_top_configure, .close = xdg_top_close,
 };
 
-/* ---- Public API ---- */
+/* ---- FreeType2 Initialization ---- */
+static void init_fonts(void) {
+    if (FT_Init_FreeType(&g_ft) != 0) return;
+    static const char *paths[4][3] = {
+        { "/usr/share/fonts/TTF/IBMPlexSans-Regular.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/noto/NotoSans-Regular.ttf" },
+        { "/usr/share/fonts/TTF/IBMPlexSans-Bold.ttf",    "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf", "/usr/share/fonts/noto/NotoSans-Bold.ttf" },
+        { "/usr/share/fonts/TTF/IBMPlexMono-Regular.ttf", "/usr/share/fonts/TTF/DejaVuSansMono.ttf", "/usr/share/fonts/noto/NotoSansMono-Regular.ttf" },
+        { "/usr/share/fonts/TTF/IBMPlexMono-Bold.ttf",    "/usr/share/fonts/TTF/DejaVuSansMono-Bold.ttf", "/usr/share/fonts/noto/NotoSansMono-Bold.ttf" },
+    };
+    for (int i = 0; i < 4; i++) {
+        for (int j = 0; j < 3; j++) {
+            if (FT_New_Face(g_ft, paths[i][j], 0, &g_faces[i]) == 0) break;
+        }
+    }
+    if (!g_faces[1]) g_faces[1] = g_faces[0];
+    if (!g_faces[2]) g_faces[2] = g_faces[0];
+    if (!g_faces[3]) g_faces[3] = g_faces[2];
+}
+
+/* ---- Core Lifecycle ---- */
 bool wl_init(bool need_toplevel, bool need_workspace, bool need_output) {
-    (void)need_toplevel; (void)need_workspace; (void)need_output;
     memset(g_surfs, 0, sizeof(g_surfs));
+    memset(g_toplevels, 0, sizeof(g_toplevels));
+    memset(g_workspaces, 0, sizeof(g_workspaces));
+    memset(g_heads, 0, sizeof(g_heads));
+    g_want_toplevel = need_toplevel;
+    g_want_workspace = need_workspace;
+    g_want_output = need_output;
+
     signal(SIGUSR1, handle_sigusr1);
+    signal(SIGUSR2, handle_sigusr2);
     signal(SIGTERM, handle_sigterm);
     signal(SIGINT, handle_sigterm);
     signal(SIGCHLD, SIG_IGN);
@@ -450,9 +760,7 @@ bool wl_init(bool need_toplevel, bool need_workspace, bool need_output) {
     wl_display_roundtrip(g_display);
     wl_display_roundtrip(g_display);
 
-    g_measure_surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1);
-    g_measure_cr = cairo_create(g_measure_surf);
-    g_measure_layout = pango_cairo_create_layout(g_measure_cr);
+    init_fonts();
     return (g_compositor != NULL && g_shm != NULL);
 }
 
@@ -469,14 +777,23 @@ void wl_shutdown(void) {
         if (g_surfs[i].wl_surf) wl_surface_destroy(g_surfs[i].wl_surf);
         g_surfs[i].active = false;
     }
-    if (g_measure_layout) { g_object_unref(g_measure_layout); g_measure_layout = NULL; }
-    if (g_measure_cr) { cairo_destroy(g_measure_cr); g_measure_cr = NULL; }
-    if (g_measure_surf) { cairo_surface_destroy(g_measure_surf); g_measure_surf = NULL; }
+    if (g_ft) {
+        for (int i = 0; i < 4; i++) {
+            bool dup = false;
+            for (int j = 0; j < i; j++) if (g_faces[i] == g_faces[j]) dup = true;
+            if (g_faces[i] && !dup) FT_Done_Face(g_faces[i]);
+            g_faces[i] = NULL;
+        }
+        FT_Done_FreeType(g_ft);
+        g_ft = NULL;
+    }
     if (g_xkb_state) { xkb_state_unref(g_xkb_state); g_xkb_state = NULL; }
     if (g_xkb_keymap) { xkb_keymap_unref(g_xkb_keymap); g_xkb_keymap = NULL; }
     if (g_xkb_ctx) { xkb_context_unref(g_xkb_ctx); g_xkb_ctx = NULL; }
     if (g_display) { wl_display_disconnect(g_display); g_display = NULL; }
 }
+
+void wl_set_extra_fd(int32_t fd) { g_extra_fd = fd; }
 
 bool wl_create_bar(int32_t height, int32_t edge_top) {
     if (!g_layer_shell || !g_compositor) return false;
@@ -568,15 +885,9 @@ bool wl_create_window(gs_str_t title, gs_str_t app_id, int32_t w, int32_t h) {
 }
 
 int32_t wl_poll_event(wl_event_t *ev, int32_t timeout_ms) {
-    if (g_sig_quit) {
-        ev->kind = EV_CLOSE; ev->surface = -1;
-        return 1;
-    }
-    if (g_sig_reload) {
-        g_sig_reload = 0;
-        ev->kind = EV_SIGNAL; ev->surface = -1;
-        return 1;
-    }
+    if (g_sig_quit) { ev->kind = EV_CLOSE; ev->surface = -1; return 1; }
+    if (g_sig_reload) { g_sig_reload = 0; ev->kind = EV_SIGNAL; ev->surface = -1; return 1; }
+    if (g_sig_usr2) { g_sig_usr2 = 0; ev->kind = EV_SIGUSR2; ev->surface = -1; return 1; }
     if (pop_event(ev)) return 1;
 
     while (wl_display_prepare_read(g_display) != 0) {
@@ -585,17 +896,34 @@ int32_t wl_poll_event(wl_event_t *ev, int32_t timeout_ms) {
     }
     wl_display_flush(g_display);
 
-    struct pollfd pfd = { .fd = wl_display_get_fd(g_display), .events = POLLIN };
-    int r = poll(&pfd, 1, timeout_ms);
-    if (r > 0 && (pfd.revents & POLLIN)) {
+    struct pollfd pfds[2];
+    int nfds = 1;
+    pfds[0].fd = wl_display_get_fd(g_display);
+    pfds[0].events = POLLIN;
+    pfds[0].revents = 0;
+    if (g_extra_fd >= 0) {
+        pfds[1].fd = g_extra_fd;
+        pfds[1].events = POLLIN;
+        pfds[1].revents = 0;
+        nfds = 2;
+    }
+
+    int r = poll(pfds, (nfds_t)nfds, timeout_ms);
+    if (r > 0 && (pfds[0].revents & POLLIN)) {
         wl_display_read_events(g_display);
         wl_display_dispatch_pending(g_display);
     } else {
         wl_display_cancel_read(g_display);
     }
 
+    if (r > 0 && nfds == 2 && (pfds[1].revents & POLLIN)) {
+        wl_event_t dev = { .kind = EV_DBUS, .surface = -1 };
+        push_event(dev);
+    }
+
     if (g_sig_quit) { ev->kind = EV_CLOSE; ev->surface = -1; return 1; }
     if (g_sig_reload) { g_sig_reload = 0; ev->kind = EV_SIGNAL; ev->surface = -1; return 1; }
+    if (g_sig_usr2) { g_sig_usr2 = 0; ev->kind = EV_SIGUSR2; ev->surface = -1; return 1; }
     if (pop_event(ev)) return 1;
     if (r == 0) { ev->kind = EV_TIMER; ev->surface = -1; return 1; }
     return 0;
@@ -603,7 +931,6 @@ int32_t wl_poll_event(wl_event_t *ev, int32_t timeout_ms) {
 
 void wl_request_redraw(int32_t surface) {
     if (surface < 0 || surface >= 3 || !g_surfs[surface].active) return;
-    g_surfs[surface].needs_redraw = true;
     wl_event_t ev = { .kind = EV_REDRAW, .surface = surface };
     push_event(ev);
 }
@@ -613,7 +940,23 @@ int32_t wl_get_height(int32_t surface) { return (surface >= 0 && surface < 3) ? 
 int32_t wl_get_output_width(void) { return g_output_w; }
 int32_t wl_get_output_height(void) { return g_output_h; }
 
-/* ---- Drawing ---- */
+/* ---- Direct ARGB32 Software Renderer + FreeType2 ---- */
+static inline void blend_px(int32_t x, int32_t y, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+    if (x < g_cx0 || x >= g_cx1 || y < g_cy0 || y >= g_cy1 || a == 0) return;
+    uint32_t *dst = &g_pix[y * g_dw + x];
+    if (a == 255) {
+        *dst = (255u << 24) | ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
+        return;
+    }
+    uint32_t d = *dst;
+    uint32_t dr = (d >> 16) & 0xFF, dg = (d >> 8) & 0xFF, db = d & 0xFF;
+    uint32_t inv = 255u - a;
+    uint32_t or_ = (r * a + dr * inv) / 255u;
+    uint32_t og_ = (g * a + dg * inv) / 255u;
+    uint32_t ob_ = (b * a + db * inv) / 255u;
+    *dst = (255u << 24) | (or_ << 16) | (og_ << 8) | ob_;
+}
+
 bool wl_begin_draw(int32_t surface) {
     if (surface < 0 || surface >= 3) return false;
     ui_surface_t *s = &g_surfs[surface];
@@ -621,118 +964,370 @@ bool wl_begin_draw(int32_t surface) {
     int idx = s->bufs[0].busy ? 1 : 0;
     if (!shm_buf_ensure(&s->bufs[idx], s->width, s->height)) return false;
     s->cur_buf = idx;
-    g_draw_cr = s->bufs[idx].cr;
-    cairo_save(g_draw_cr);
+    g_pix = s->bufs[idx].pixels;
+    g_dw = s->width;
+    g_dh = s->height;
+    g_cx0 = 0; g_cy0 = 0; g_cx1 = g_dw; g_cy1 = g_dh;
     return true;
 }
 
 void wl_end_draw(int32_t surface) {
-    if (surface < 0 || surface >= 3 || !g_draw_cr) return;
+    if (surface < 0 || surface >= 3 || !g_pix) return;
     ui_surface_t *s = &g_surfs[surface];
-    cairo_restore(g_draw_cr);
-    g_draw_cr = NULL;
+    g_pix = NULL;
     shm_buf_t *b = &s->bufs[s->cur_buf];
     b->busy = true;
     wl_surface_attach(s->wl_surf, b->buffer, 0, 0);
     wl_surface_damage_buffer(s->wl_surf, 0, 0, b->width, b->height);
     wl_surface_commit(s->wl_surf);
     wl_display_flush(g_display);
-    s->needs_redraw = false;
 }
 
 void wl_set_color(uint32_t rgba) {
-    if (!g_draw_cr) return;
-    double r = ((rgba >> 24) & 0xFF) / 255.0;
-    double g = ((rgba >> 16) & 0xFF) / 255.0;
-    double b = ((rgba >> 8) & 0xFF) / 255.0;
-    double a = (rgba & 0xFF) / 255.0;
-    cairo_set_source_rgba(g_draw_cr, r, g, b, a);
+    g_cr = (uint8_t)((rgba >> 24) & 0xFF);
+    g_cg = (uint8_t)((rgba >> 16) & 0xFF);
+    g_cb = (uint8_t)((rgba >> 8) & 0xFF);
+    g_ca = (uint8_t)(rgba & 0xFF);
 }
 
 void wl_fill_rect(int32_t x, int32_t y, int32_t w, int32_t h) {
-    if (!g_draw_cr || w <= 0 || h <= 0) return;
-    cairo_rectangle(g_draw_cr, x, y, w, h);
-    cairo_fill(g_draw_cr);
+    if (!g_pix || w <= 0 || h <= 0) return;
+    int32_t x0 = x < g_cx0 ? g_cx0 : x;
+    int32_t y0 = y < g_cy0 ? g_cy0 : y;
+    int32_t x1 = (x + w) > g_cx1 ? g_cx1 : (x + w);
+    int32_t y1 = (y + h) > g_cy1 ? g_cy1 : (y + h);
+    if (x0 >= x1 || y0 >= y1) return;
+    if (g_ca == 255) {
+        uint32_t c = (255u << 24) | ((uint32_t)g_cr << 16) | ((uint32_t)g_cg << 8) | g_cb;
+        for (int32_t yy = y0; yy < y1; yy++) {
+            uint32_t *row = &g_pix[yy * g_dw + x0];
+            for (int32_t xx = 0; xx < x1 - x0; xx++) row[xx] = c;
+        }
+    } else {
+        for (int32_t yy = y0; yy < y1; yy++)
+            for (int32_t xx = x0; xx < x1; xx++)
+                blend_px(xx, yy, g_cr, g_cg, g_cb, g_ca);
+    }
 }
 
 void wl_fill_rounded(int32_t x, int32_t y, int32_t w, int32_t h, int32_t r) {
-    if (!g_draw_cr || w <= 0 || h <= 0) return;
-    if (r <= 0) { wl_fill_rect(x, y, w, h); return; }
-    double rad = (double)r;
-    double pi = 3.14159265358979323846;
-    cairo_new_sub_path(g_draw_cr);
-    cairo_arc(g_draw_cr, x + w - rad, y + rad, rad, -pi / 2, 0);
-    cairo_arc(g_draw_cr, x + w - rad, y + h - rad, rad, 0, pi / 2);
-    cairo_arc(g_draw_cr, x + rad, y + h - rad, rad, pi / 2, pi);
-    cairo_arc(g_draw_cr, x + rad, y + rad, rad, pi, 3 * pi / 2);
-    cairo_close_path(g_draw_cr);
-    cairo_fill(g_draw_cr);
+    if (!g_pix || w <= 0 || h <= 0) return;
+    if (r <= 1) { wl_fill_rect(x, y, w, h); return; }
+    if (r > w / 2) r = w / 2;
+    if (r > h / 2) r = h / 2;
+    wl_fill_rect(x + r, y, w - 2 * r, h);
+    wl_fill_rect(x, y + r, r, h - 2 * r);
+    wl_fill_rect(x + w - r, y + r, r, h - 2 * r);
+    int32_t r2 = r * r;
+    for (int32_t dy = 0; dy < r; dy++) {
+        for (int32_t dx = 0; dx < r; dx++) {
+            int32_t dist2 = (r - 1 - dx) * (r - 1 - dx) + (r - 1 - dy) * (r - 1 - dy);
+            if (dist2 <= r2) {
+                blend_px(x + dx, y + dy, g_cr, g_cg, g_cb, g_ca);
+                blend_px(x + w - 1 - dx, y + dy, g_cr, g_cg, g_cb, g_ca);
+                blend_px(x + dx, y + h - 1 - dy, g_cr, g_cg, g_cb, g_ca);
+                blend_px(x + w - 1 - dx, y + h - 1 - dy, g_cr, g_cg, g_cb, g_ca);
+            }
+        }
+    }
 }
 
 void wl_stroke_rect(int32_t x, int32_t y, int32_t w, int32_t h, double lw) {
-    if (!g_draw_cr || w <= 0 || h <= 0) return;
-    cairo_set_line_width(g_draw_cr, lw);
-    cairo_rectangle(g_draw_cr, x + 0.5, y + 0.5, w - 1.0, h - 1.0);
-    cairo_stroke(g_draw_cr);
+    int32_t t = (int32_t)lw;
+    if (t < 1) t = 1;
+    wl_fill_rect(x, y, w, t);
+    wl_fill_rect(x, y + h - t, w, t);
+    wl_fill_rect(x, y, t, h);
+    wl_fill_rect(x + w - t, y, t, h);
 }
 
 void wl_draw_line(double x1, double y1, double x2, double y2, double lw) {
-    if (!g_draw_cr) return;
-    cairo_set_line_width(g_draw_cr, lw);
-    cairo_move_to(g_draw_cr, x1, y1);
-    cairo_line_to(g_draw_cr, x2, y2);
-    cairo_stroke(g_draw_cr);
+    if (!g_pix) return;
+    int steps = (int)ceil(fmax(fabs(x2 - x1), fabs(y2 - y1)));
+    if (steps < 1) steps = 1;
+    int thick = (int)round(lw);
+    if (thick < 1) thick = 1;
+    for (int i = 0; i <= steps; i++) {
+        double t = (double)i / (double)steps;
+        int32_t px = (int32_t)round(x1 + (x2 - x1) * t);
+        int32_t py = (int32_t)round(y1 + (y2 - y1) * t);
+        for (int dy = 0; dy < thick; dy++)
+            for (int dx = 0; dx < thick; dx++)
+                blend_px(px + dx, py + dy, g_cr, g_cg, g_cb, g_ca);
+    }
 }
 
 void wl_clip(int32_t x, int32_t y, int32_t w, int32_t h) {
-    if (!g_draw_cr) return;
-    cairo_save(g_draw_cr);
-    cairo_rectangle(g_draw_cr, x, y, w, h);
-    cairo_clip(g_draw_cr);
+    g_cx0 = x < 0 ? 0 : x;
+    g_cy0 = y < 0 ? 0 : y;
+    g_cx1 = (x + w) > g_dw ? g_dw : (x + w);
+    g_cy1 = (y + h) > g_dh ? g_dh : (y + h);
 }
 
-void wl_unclip(void) {
-    if (!g_draw_cr) return;
-    cairo_restore(g_draw_cr);
-}
+void wl_unclip(void) { g_cx0 = 0; g_cy0 = 0; g_cx1 = g_dw; g_cy1 = g_dh; }
 
-static PangoFontDescription *make_font_desc(int32_t mono, int32_t size_pt, bool bold) {
-    char buf[96];
-    snprintf(buf, sizeof(buf), "%s %s%d",
-             mono ? "IBM Plex Mono" : "IBM Plex Sans",
-             bold ? "Bold " : "", size_pt);
-    return pango_font_description_from_string(buf);
-}
-
-void wl_draw_text(gs_str_t text, int32_t x, int32_t y, int32_t max_w, int32_t mono, int32_t size_pt, bool bold, int32_t align) {
-    if (!g_draw_cr || text.len <= 0) return;
-    PangoLayout *layout = pango_cairo_create_layout(g_draw_cr);
-    PangoFontDescription *fd = make_font_desc(mono, size_pt, bold);
-    pango_layout_set_font_description(layout, fd);
-    pango_font_description_free(fd);
-    pango_layout_set_text(layout, (const char *)text.data, (int)text.len);
-    if (max_w > 0) {
-        pango_layout_set_width(layout, max_w * PANGO_SCALE);
-        pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
-        if (align == 1) pango_layout_set_alignment(layout, PANGO_ALIGN_CENTER);
-        else if (align == 2) pango_layout_set_alignment(layout, PANGO_ALIGN_RIGHT);
+static uint32_t utf8_next(const uint8_t *s, int64_t len, int64_t *pos) {
+    if (*pos >= len) return 0;
+    uint8_t c = s[(*pos)++];
+    if (c < 0x80) return c;
+    if ((c & 0xE0) == 0xC0 && *pos < len) {
+        uint32_t cp = (c & 0x1F) << 6;
+        cp |= (s[(*pos)++] & 0x3F);
+        return cp;
     }
-    int tw = 0, th = 0;
-    pango_layout_get_pixel_size(layout, &tw, &th);
-    cairo_move_to(g_draw_cr, x, y);
-    pango_cairo_show_layout(g_draw_cr, layout);
-    g_object_unref(layout);
+    if ((c & 0xF0) == 0xE0 && *pos + 1 < len) {
+        uint32_t cp = (c & 0x0F) << 12;
+        cp |= (s[(*pos)++] & 0x3F) << 6;
+        cp |= (s[(*pos)++] & 0x3F);
+        return cp;
+    }
+    if ((c & 0xF8) == 0xF0 && *pos + 2 < len) {
+        uint32_t cp = (c & 0x07) << 18;
+        cp |= (s[(*pos)++] & 0x3F) << 12;
+        cp |= (s[(*pos)++] & 0x3F) << 6;
+        cp |= (s[(*pos)++] & 0x3F);
+        return cp;
+    }
+    return '?';
+}
+
+static FT_Face select_face(int32_t mono, int32_t size_pt, bool bold) {
+    int idx = (mono ? 2 : 0) + (bold ? 1 : 0);
+    FT_Face f = g_faces[idx];
+    if (!f) return NULL;
+    int px = (int)round(size_pt * 96.0 / 72.0);
+    FT_Set_Pixel_Sizes(f, 0, (FT_UInt)px);
+    return f;
 }
 
 int32_t wl_measure_text(gs_str_t text, int32_t mono, int32_t size_pt, bool bold) {
-    if (!g_measure_layout || text.len <= 0) return 0;
-    PangoFontDescription *fd = make_font_desc(mono, size_pt, bold);
-    pango_layout_set_font_description(g_measure_layout, fd);
-    pango_font_description_free(fd);
-    pango_layout_set_width(g_measure_layout, -1);
-    pango_layout_set_ellipsize(g_measure_layout, PANGO_ELLIPSIZE_NONE);
-    pango_layout_set_text(g_measure_layout, (const char *)text.data, (int)text.len);
-    int tw = 0, th = 0;
-    pango_layout_get_pixel_size(g_measure_layout, &tw, &th);
-    return tw;
+    FT_Face f = select_face(mono, size_pt, bold);
+    if (!f || text.len <= 0) return 0;
+    int32_t w = 0;
+    int64_t pos = 0;
+    while (pos < text.len) {
+        uint32_t cp = utf8_next(text.data, text.len, &pos);
+        if (cp >= 0x80 && FT_Get_Char_Index(f, cp) == 0) continue;
+        if (FT_Load_Char(f, cp, FT_LOAD_ADVANCE_ONLY) == 0) {
+            w += (int32_t)(f->glyph->advance.x >> 6);
+        }
+    }
+    return w;
+}
+
+void wl_draw_text(gs_str_t text, int32_t x, int32_t y, int32_t max_w, int32_t mono, int32_t size_pt, bool bold, int32_t align) {
+    if (!g_pix || text.len <= 0) return;
+    FT_Face f = select_face(mono, size_pt, bold);
+    if (!f) return;
+
+    int32_t total_w = wl_measure_text(text, mono, size_pt, bold);
+    bool ellipsize = (max_w > 0 && total_w > max_w);
+    int32_t dot_w = 0;
+    if (ellipsize) {
+        gs_str_t dots = { (const uint8_t *)"...", 3 };
+        dot_w = wl_measure_text(dots, mono, size_pt, bold);
+    }
+
+    int32_t pen_x = x;
+    if (max_w > 0 && !ellipsize) {
+        if (align == 1) pen_x = x + (max_w - total_w) / 2;
+        else if (align == 2) pen_x = x + (max_w - total_w);
+    }
+    int32_t baseline = y + (int32_t)(f->size->metrics.ascender >> 6);
+    int32_t limit_x = (max_w > 0) ? (x + max_w - (ellipsize ? dot_w : 0)) : 1000000;
+
+    int64_t pos = 0;
+    while (pos < text.len) {
+        uint32_t cp = utf8_next(text.data, text.len, &pos);
+        if (cp >= 0x80 && FT_Get_Char_Index(f, cp) == 0) continue;
+        if (FT_Load_Char(f, cp, FT_LOAD_RENDER) != 0) continue;
+        int32_t adv = (int32_t)(f->glyph->advance.x >> 6);
+        if (ellipsize && pen_x + adv > limit_x) {
+            for (int d = 0; d < 3; d++) {
+                if (FT_Load_Char(f, '.', FT_LOAD_RENDER) == 0) {
+                    FT_Bitmap *bm = &f->glyph->bitmap;
+                    int32_t gx = pen_x + f->glyph->bitmap_left;
+                    int32_t gy = baseline - f->glyph->bitmap_top;
+                    for (unsigned r = 0; r < bm->rows; r++) {
+                        for (unsigned c = 0; c < bm->width; c++) {
+                            uint8_t v = bm->buffer[r * (unsigned)bm->pitch + c];
+                            if (v) blend_px(gx + (int32_t)c, gy + (int32_t)r, g_cr, g_cg, g_cb, (uint8_t)((v * g_ca) / 255));
+                        }
+                    }
+                    pen_x += (int32_t)(f->glyph->advance.x >> 6);
+                }
+            }
+            break;
+        }
+        FT_Bitmap *bm = &f->glyph->bitmap;
+        int32_t gx = pen_x + f->glyph->bitmap_left;
+        int32_t gy = baseline - f->glyph->bitmap_top;
+        for (unsigned r = 0; r < bm->rows; r++) {
+            for (unsigned c = 0; c < bm->width; c++) {
+                uint8_t v = bm->buffer[r * (unsigned)bm->pitch + c];
+                if (v) blend_px(gx + (int32_t)c, gy + (int32_t)r, g_cr, g_cg, g_cb, (uint8_t)((v * g_ca) / 255));
+            }
+        }
+        pen_x += adv;
+    }
+}
+
+/* ---- Foreign Toplevel API ---- */
+static toplevel_t *get_nth_toplevel(int32_t idx) {
+    int n = 0;
+    for (int i = 0; i < MAX_TOPLEVELS; i++) {
+        if (g_toplevels[i].used) {
+            if (n == idx) return &g_toplevels[i];
+            n++;
+        }
+    }
+    return NULL;
+}
+
+int32_t wl_toplevel_count(void) {
+    int n = 0;
+    for (int i = 0; i < MAX_TOPLEVELS; i++) if (g_toplevels[i].used) n++;
+    return n;
+}
+uint64_t wl_toplevel_title(int32_t idx) {
+    toplevel_t *t = get_nth_toplevel(idx);
+    return t ? (uint64_t)(uintptr_t)t->title : 0;
+}
+uint64_t wl_toplevel_app_id(int32_t idx) {
+    toplevel_t *t = get_nth_toplevel(idx);
+    return t ? (uint64_t)(uintptr_t)t->app_id : 0;
+}
+int32_t wl_toplevel_state(int32_t idx) {
+    toplevel_t *t = get_nth_toplevel(idx);
+    return t ? t->state : 0;
+}
+void wl_toplevel_click(int32_t idx) {
+    toplevel_t *t = get_nth_toplevel(idx);
+    if (!t || !t->handle || !g_seat) return;
+    if (t->state & 2) { /* minimized -> restore & activate */
+        zwlr_foreign_toplevel_handle_v1_unset_minimized(t->handle);
+        zwlr_foreign_toplevel_handle_v1_activate(t->handle, g_seat);
+    } else if (t->state & 1) { /* active -> minimize */
+        zwlr_foreign_toplevel_handle_v1_set_minimized(t->handle);
+    } else { /* inactive -> activate */
+        zwlr_foreign_toplevel_handle_v1_activate(t->handle, g_seat);
+    }
+    wl_display_flush(g_display);
+}
+void wl_toplevel_activate(int32_t idx) {
+    toplevel_t *t = get_nth_toplevel(idx);
+    if (!t || !t->handle || !g_seat) return;
+    if (t->state & 2) zwlr_foreign_toplevel_handle_v1_unset_minimized(t->handle);
+    zwlr_foreign_toplevel_handle_v1_activate(t->handle, g_seat);
+    wl_display_flush(g_display);
+}
+void wl_toplevel_close(int32_t idx) {
+    toplevel_t *t = get_nth_toplevel(idx);
+    if (!t || !t->handle) return;
+    zwlr_foreign_toplevel_handle_v1_close(t->handle);
+    wl_display_flush(g_display);
+}
+
+/* ---- Workspace API ---- */
+static workspace_t *get_nth_workspace(int32_t idx) {
+    int n = 0;
+    for (int i = 0; i < MAX_WORKSPACES; i++) {
+        if (g_workspaces[i].used) {
+            if (n == idx) return &g_workspaces[i];
+            n++;
+        }
+    }
+    return NULL;
+}
+
+int32_t wl_workspace_count(void) {
+    int n = 0;
+    for (int i = 0; i < MAX_WORKSPACES; i++) if (g_workspaces[i].used) n++;
+    return n;
+}
+uint64_t wl_workspace_name(int32_t idx) {
+    workspace_t *w = get_nth_workspace(idx);
+    return w ? (uint64_t)(uintptr_t)w->name : 0;
+}
+int32_t wl_workspace_state(int32_t idx) {
+    workspace_t *w = get_nth_workspace(idx);
+    return w ? w->state : 0;
+}
+void wl_workspace_activate(int32_t idx) {
+    workspace_t *w = get_nth_workspace(idx);
+    if (!w || !w->handle || !g_ws_mgr) return;
+    ext_workspace_handle_v1_activate(w->handle);
+    ext_workspace_manager_v1_commit(g_ws_mgr);
+    wl_display_flush(g_display);
+}
+
+/* ---- Output Management API ---- */
+static out_head_t *get_nth_head(int32_t idx) {
+    int n = 0;
+    for (int i = 0; i < MAX_HEADS; i++) {
+        if (g_heads[i].used) {
+            if (n == idx) return &g_heads[i];
+            n++;
+        }
+    }
+    return NULL;
+}
+
+int32_t wl_output_head_count(void) {
+    int n = 0;
+    for (int i = 0; i < MAX_HEADS; i++) if (g_heads[i].used) n++;
+    return n;
+}
+uint64_t wl_output_head_name(int32_t idx) {
+    out_head_t *h = get_nth_head(idx);
+    return h ? (uint64_t)(uintptr_t)h->name : 0;
+}
+uint64_t wl_output_head_desc(int32_t idx) {
+    out_head_t *h = get_nth_head(idx);
+    return h ? (uint64_t)(uintptr_t)h->desc : 0;
+}
+double wl_output_head_scale(int32_t idx) {
+    out_head_t *h = get_nth_head(idx);
+    return h ? h->scale : 1.0;
+}
+bool wl_output_head_enabled(int32_t idx) {
+    out_head_t *h = get_nth_head(idx);
+    return h ? h->enabled : false;
+}
+int32_t wl_output_mode_count(int32_t head_idx) {
+    out_head_t *h = get_nth_head(head_idx);
+    return h ? h->mode_count : 0;
+}
+int32_t wl_output_mode_width(int32_t head_idx, int32_t mode_idx) {
+    out_head_t *h = get_nth_head(head_idx);
+    return (h && mode_idx >= 0 && mode_idx < h->mode_count) ? h->modes[mode_idx].width : 0;
+}
+int32_t wl_output_mode_height(int32_t head_idx, int32_t mode_idx) {
+    out_head_t *h = get_nth_head(head_idx);
+    return (h && mode_idx >= 0 && mode_idx < h->mode_count) ? h->modes[mode_idx].height : 0;
+}
+int32_t wl_output_mode_refresh(int32_t head_idx, int32_t mode_idx) {
+    out_head_t *h = get_nth_head(head_idx);
+    return (h && mode_idx >= 0 && mode_idx < h->mode_count) ? h->modes[mode_idx].refresh : 0;
+}
+int32_t wl_output_mode_flags(int32_t head_idx, int32_t mode_idx) {
+    out_head_t *h = get_nth_head(head_idx);
+    if (!h || mode_idx < 0 || mode_idx >= h->mode_count) return 0;
+    int32_t f = 0;
+    if (h->modes[mode_idx].handle == h->current_mode) f |= 1;
+    if (h->modes[mode_idx].preferred) f |= 2;
+    return f;
+}
+bool wl_output_apply(int32_t head_idx, int32_t mode_idx, double scale) {
+    out_head_t *h = get_nth_head(head_idx);
+    if (!g_out_mgr || !h || mode_idx < 0 || mode_idx >= h->mode_count) return false;
+    struct zwlr_output_configuration_v1 *cfg = zwlr_output_manager_v1_create_configuration(g_out_mgr, g_out_serial);
+    zwlr_output_configuration_v1_add_listener(cfg, &g_cfg_listener, NULL);
+    struct zwlr_output_configuration_head_v1 *ch = zwlr_output_configuration_v1_enable_head(cfg, h->handle);
+    zwlr_output_configuration_head_v1_set_mode(ch, h->modes[mode_idx].handle);
+    zwlr_output_configuration_head_v1_set_scale(ch, wl_fixed_from_double(scale));
+    g_cfg_result = 0;
+    zwlr_output_configuration_v1_apply(cfg);
+    wl_display_roundtrip(g_display);
+    return g_cfg_result == 1;
 }

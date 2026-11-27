@@ -9,11 +9,6 @@ typedef struct {
     int64_t len;
 } gs_str_t;
 
-typedef struct {
-    uint8_t *data;
-    int64_t len;
-} gs_mut_str_t;
-
 /* Surface kinds */
 #define SURF_BAR    0
 #define SURF_POPUP  1
@@ -34,15 +29,15 @@ typedef struct {
 #define EV_OUTPUT        11
 #define EV_TIMER         12
 #define EV_SIGNAL        13
-#define EV_AUDIO         14
-#define EV_NET           15
+#define EV_DBUS          14
+#define EV_SIGUSR2       15
 
 /* Pointer buttons */
 #define BTN_LEFT   272
 #define BTN_RIGHT  273
 #define BTN_MIDDLE 274
 
-/* Key codes (special keys; printable ASCII/UTF-8 goes in utf8) */
+/* Special keys */
 #define KEY_BACKSPACE 1
 #define KEY_ENTER     2
 #define KEY_ESCAPE    3
@@ -72,6 +67,7 @@ typedef struct {
 /* Core lifecycle */
 bool wl_init(bool need_toplevel, bool need_workspace, bool need_output);
 void wl_shutdown(void);
+void wl_set_extra_fd(int32_t fd);
 int32_t wl_poll_event(wl_event_t *ev, int32_t timeout_ms);
 void wl_request_redraw(int32_t surface);
 int32_t wl_get_width(int32_t surface);
@@ -86,7 +82,7 @@ void wl_close_popup(void);
 bool wl_popup_is_open(void);
 bool wl_create_window(gs_str_t title, gs_str_t app_id, int32_t w, int32_t h);
 
-/* Drawing (Cairo + Pango on SHM buffer) */
+/* Drawing (Direct ARGB32 + FreeType2 on SHM buffer) */
 bool wl_begin_draw(int32_t surface);
 void wl_end_draw(int32_t surface);
 void wl_set_color(uint32_t rgba);
@@ -98,5 +94,33 @@ void wl_clip(int32_t x, int32_t y, int32_t w, int32_t h);
 void wl_unclip(void);
 void wl_draw_text(gs_str_t text, int32_t x, int32_t y, int32_t max_w, int32_t mono, int32_t size_pt, bool bold, int32_t align);
 int32_t wl_measure_text(gs_str_t text, int32_t mono, int32_t size_pt, bool bold);
+
+/* Foreign toplevel management */
+int32_t wl_toplevel_count(void);
+uint64_t wl_toplevel_title(int32_t idx);
+uint64_t wl_toplevel_app_id(int32_t idx);
+int32_t wl_toplevel_state(int32_t idx);
+void wl_toplevel_click(int32_t idx);
+void wl_toplevel_activate(int32_t idx);
+void wl_toplevel_close(int32_t idx);
+
+/* Workspace management (ext-workspace-v1) */
+int32_t wl_workspace_count(void);
+uint64_t wl_workspace_name(int32_t idx);
+int32_t wl_workspace_state(int32_t idx);
+void wl_workspace_activate(int32_t idx);
+
+/* Output management (wlr-output-management-unstable-v1) */
+int32_t wl_output_head_count(void);
+uint64_t wl_output_head_name(int32_t idx);
+uint64_t wl_output_head_desc(int32_t idx);
+double wl_output_head_scale(int32_t idx);
+bool wl_output_head_enabled(int32_t idx);
+int32_t wl_output_mode_count(int32_t head_idx);
+int32_t wl_output_mode_width(int32_t head_idx, int32_t mode_idx);
+int32_t wl_output_mode_height(int32_t head_idx, int32_t mode_idx);
+int32_t wl_output_mode_refresh(int32_t head_idx, int32_t mode_idx);
+int32_t wl_output_mode_flags(int32_t head_idx, int32_t mode_idx);
+bool wl_output_apply(int32_t head_idx, int32_t mode_idx, double scale);
 
 #endif

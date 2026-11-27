@@ -1,0 +1,1511 @@
+#define _GNU_SOURCE
+#include "sys_bridge.h"
+
+#include <ctype.h>
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <math.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+#include <dbus/dbus.h>
+
+static void gs_to_cstr(gs_str_t s, char *buf, size_t cap) {
+    size_t n = (size_t)s.len < cap - 1 ? (size_t)s.len : cap - 1;
+    if (n > 0 && s.data) memcpy(buf, s.data, n);
+    buf[n] = '\0';
+}
+
+/* ---- Time & Calendar ---- */
+void sys_get_time(sys_time_t *t) {
+    time_t now = time(NULL);
+    struct tm lt;
+    localtime_r(&now, &lt);
+    t->year = lt.tm_year + 1900;
+    t->month = lt.tm_mon + 1;
+    t->day = lt.tm_mday;
+    t->wday = lt.tm_wday;
+    t->hour = lt.tm_hour;
+    t->min = lt.tm_min;
+    t->sec = lt.tm_sec;
+}
+
+int32_t sys_days_in_month(int32_t year, int32_t month) {
+    static const int d[12] = { 31,28,31,30,31,30,31,31,30,31,30,31 };
+    if (month < 1 || month > 12) return 30;
+    if (month == 2 && ((year % 4 == 0 && year % 100 != 0) || (year % 400 == 0))) return 29;
+    return d[month - 1];
+}
+
+int32_t sys_first_wday(int32_t year, int32_t month) {
+    struct tm tm = {0};
+    tm.tm_year = year - 1900;
+    tm.tm_mon = month - 1;
+    tm.tm_mday = 1;
+    mktime(&tm);
+    return (tm.tm_wday + 6) % 7; /* 0=Mon..6=Sun */
+}
+
+/* ---- /proc/meminfo ---- */
+void sys_mem_info(sys_mem_t *m) {
+    memset(m, 0, sizeof(*m));
+    FILE *f = fopen("/proc/meminfo", "r");
+    if (!f) return;
+    char line[128];
+    int64_t swap_free = 0;
+    while (fgets(line, sizeof(line), f)) {
+        long long v = 0;
+        if (sscanf(line, "MemTotal: %lld kB", &v) == 1) m->total_kb = v;
+        else if (sscanf(line, "MemAvailable: %lld kB", &v) == 1) m->avail_kb = v;
+        else if (sscanf(line, "SwapTotal: %lld kB", &v) == 1) m->swap_total_kb = v;
+        else if (sscanf(line, "SwapFree: %lld kB", &v) == 1) swap_free = v;
+    }
+    fclose(f);
+    m->used_kb = m->total_kb > m->avail_kb ? m->total_kb - m->avail_kb : 0;
+    m->swap_used_kb = m->swap_total_kb > swap_free ? m->swap_total_kb - swap_free : 0;
+    if (m->total_kb > 0) m->used_pct = (int32_t)((m->used_kb * 100) / m->total_kb);
+}
+
+/* ---- /proc/stat CPU ---- */
+static uint64_t g_prev_tot[33], g_prev_idle[33];
+static bool g_cpu_init = false;
+
+void sys_cpu_sample(sys_cpu_t *c) {
+    memset(c, 0, sizeof(*c));
+    FILE *f = fopen("/proc/stat", "r");
+    if (!f) return;
+    char line[256];
+    int core = 0;
+    while (fgets(line, sizeof(line), f)) {
+        if (strncmp(line, "cpu", 3) != 0) break;
+        unsigned long long u=0, n=0, s=0, id=0, io=0, irq=0, sirq=0, st=0;
+        if (line[3] == ' ') {
+            sscanf(line + 4, "%llu %llu %llu %llu %llu %llu %llu %llu", &u,&n,&s,&id,&io,&irq,&sirq,&st);
+            uint64_t tot = u+n+s+id+io+irq+sirq+st;
+            uint64_t idl = id+io;
+            if (g_cpu_init && tot > g_prev_tot[0]) {
+                uint64_t dt = tot - g_prev_tot[0];
+                uint64_t di = idl - g_prev_idle[0];
+                c->total_pct = (int32_t)(((dt - di) * 100) / dt);
+            }
+            g_prev_tot[0] = tot; g_prev_idle[0] = idl;
+        } else if (isdigit((unsigned char)line[3]) && core < 32) {
+            char *sp = strchr(line, ' ');
+            if (sp) {
+                sscanf(sp + 1, "%llu %llu %llu %llu %llu %llu %llu %llu", &u,&n,&s,&id,&io,&irq,&sirq,&st);
+                uint64_t tot = u+n+s+id+io+irq+sirq+st;
+                uint64_t idl = id+io;
+                if (g_cpu_init && tot > g_prev_tot[core + 1]) {
+                    uint64_t dt = tot - g_prev_tot[core + 1];
+                    uint64_t di = idl - g_prev_idle[core + 1];
+                    c->core_pct[core] = (int32_t)(((dt - di) * 100) / dt);
+                }
+                g_prev_tot[core + 1] = tot; g_prev_idle[core + 1] = idl;
+                core++;
+            }
+        }
+    }
+    fclose(f);
+    c->core_count = core;
+    g_cpu_init = true;
+}
+
+/* ---- /proc/diskstats & /proc/net/dev ---- */
+static uint64_t g_prev_dr = 0, g_prev_dw = 0, g_prev_nr = 0, g_prev_nt = 0;
+static struct timespec g_prev_io_ts = {0};
+static bool g_io_init = false;
+
+void sys_io_sample(sys_io_t *io) {
+    memset(io, 0, sizeof(*io));
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    uint64_t dr = 0, dw = 0, nr = 0, nt = 0;
+
+    FILE *f = fopen("/proc/diskstats", "r");
+    if (f) {
+        char line[256];
+        while (fgets(line, sizeof(line), f)) {
+            int maj, min; char name[64];
+            unsigned long long r1,r2,rsec,r4,w1,w2,wsec;
+            if (sscanf(line, "%d %d %63s %llu %llu %llu %llu %llu %llu %llu",
+                       &maj, &min, name, &r1, &r2, &rsec, &r4, &w1, &w2, &wsec) == 10) {
+                /* whole disks only: nvme*n* (no 'p'), sd[a-z], vd[a-z] */
+                bool whole = false;
+                if (strncmp(name, "nvme", 4) == 0 && strchr(name, 'p') == NULL) whole = true;
+                else if ((name[0] == 's' || name[0] == 'v') && name[1] == 'd' && name[2] && !isdigit((unsigned char)name[3]) && name[3] == '\0') whole = true;
+                if (whole) { dr += rsec; dw += wsec; }
+            }
+        }
+        fclose(f);
+    }
+
+    f = fopen("/proc/net/dev", "r");
+    if (f) {
+        char line[256];
+        fgets(line, sizeof(line), f);
+        fgets(line, sizeof(line), f);
+        while (fgets(line, sizeof(line), f)) {
+            char *colon = strchr(line, ':');
+            if (!colon) continue;
+            *colon = '\0';
+            char *iface = line;
+            while (*iface == ' ') iface++;
+            if (strcmp(iface, "lo") == 0) continue;
+            unsigned long long rb, rp, re, rd, rf, rfr, rc, rm, tb;
+            if (sscanf(colon + 1, "%llu %llu %llu %llu %llu %llu %llu %llu %llu",
+                       &rb,&rp,&re,&rd,&rf,&rfr,&rc,&rm,&tb) == 9) {
+                nr += rb; nt += tb;
+            }
+        }
+        fclose(f);
+    }
+
+    if (g_io_init) {
+        double dt = (now.tv_sec - g_prev_io_ts.tv_sec) + (now.tv_nsec - g_prev_io_ts.tv_nsec) / 1e9;
+        if (dt > 0.05) {
+            io->disk_read_kbs = ((double)(dr - g_prev_dr) * 0.5) / dt;
+            io->disk_write_kbs = ((double)(dw - g_prev_dw) * 0.5) / dt;
+            io->net_rx_kbs = ((double)(nr - g_prev_nr) / 1024.0) / dt;
+            io->net_tx_kbs = ((double)(nt - g_prev_nt) / 1024.0) / dt;
+        }
+    }
+    g_prev_dr = dr; g_prev_dw = dw; g_prev_nr = nr; g_prev_nt = nt;
+    g_prev_io_ts = now;
+    g_io_init = true;
+}
+
+/* ---- /sys/class/power_supply ---- */
+void sys_battery_info(sys_bat_t *b) {
+    memset(b, 0, sizeof(*b));
+    DIR *d = opendir("/sys/class/power_supply");
+    if (!d) return;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        if (de->d_name[0] == '.') continue;
+        char path[256], buf[64];
+        snprintf(path, sizeof(path), "/sys/class/power_supply/%s/type", de->d_name);
+        FILE *f = fopen(path, "r");
+        if (!f) continue;
+        bool is_bat = (fgets(buf, sizeof(buf), f) && strncmp(buf, "Battery", 7) == 0);
+        fclose(f);
+        if (!is_bat) continue;
+        b->present = true;
+        snprintf(path, sizeof(path), "/sys/class/power_supply/%s/capacity", de->d_name);
+        if ((f = fopen(path, "r"))) { if (fgets(buf, sizeof(buf), f)) b->pct = atoi(buf); fclose(f); }
+        snprintf(path, sizeof(path), "/sys/class/power_supply/%s/status", de->d_name);
+        if ((f = fopen(path, "r"))) {
+            if (fgets(buf, sizeof(buf), f)) b->charging = (strncmp(buf, "Charging", 8) == 0 || strncmp(buf, "Full", 4) == 0);
+            fclose(f);
+        }
+        snprintf(path, sizeof(path), "/sys/class/power_supply/%s/power_now", de->d_name);
+        if ((f = fopen(path, "r"))) {
+            if (fgets(buf, sizeof(buf), f)) b->power_mw = (int32_t)(atoll(buf) / 1000);
+            fclose(f);
+        }
+        break;
+    }
+    closedir(d);
+}
+
+/* ---- Processes (/proc/<pid>) ---- */
+#define MAX_PROCS 512
+typedef struct {
+    int32_t pid;
+    char name[64];
+    int32_t cpu_tenths;
+    int64_t mem_kb;
+    int32_t state;
+    uint64_t ticks;
+} proc_entry_t;
+
+static proc_entry_t g_procs[MAX_PROCS];
+static int g_proc_count = 0;
+static struct { int32_t pid; uint64_t ticks; } g_prev_procs[MAX_PROCS];
+static int g_prev_proc_count = 0;
+static struct timespec g_prev_proc_ts = {0};
+static bool g_proc_init = false;
+
+void sys_proc_refresh(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    double dt = g_proc_init ? ((now.tv_sec - g_prev_proc_ts.tv_sec) + (now.tv_nsec - g_prev_proc_ts.tv_nsec) / 1e9) : 1.0;
+    if (dt < 0.05) dt = 0.05;
+    long hz = sysconf(_SC_CLK_TCK);
+    long page_kb = sysconf(_SC_PAGESIZE) / 1024;
+    if (hz <= 0) hz = 100;
+
+    DIR *d = opendir("/proc");
+    if (!d) return;
+    int count = 0;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL && count < MAX_PROCS) {
+        if (!isdigit((unsigned char)de->d_name[0])) continue;
+        int32_t pid = atoi(de->d_name);
+        char path[128], buf[512];
+        snprintf(path, sizeof(path), "/proc/%d/stat", pid);
+        FILE *f = fopen(path, "r");
+        if (!f) continue;
+        size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+        fclose(f);
+        buf[n] = '\0';
+        char *lp = strchr(buf, '(');
+        char *rp = strrchr(buf, ')');
+        if (!lp || !rp || rp <= lp) continue;
+        proc_entry_t *pe = &g_procs[count];
+        pe->pid = pid;
+        size_t nl = (size_t)(rp - lp - 1);
+        if (nl >= sizeof(pe->name)) nl = sizeof(pe->name) - 1;
+        memcpy(pe->name, lp + 1, nl);
+        pe->name[nl] = '\0';
+
+        char st = 'S';
+        unsigned long long utime = 0, stime = 0;
+        long rss = 0;
+        /* fields after ') ': 3=state, 14=utime, 15=stime, 24=rss */
+        char *p = rp + 2;
+        if (*p) st = *p;
+        int field = 3;
+        while (*p && field < 24) {
+            if (*p == ' ') {
+                field++;
+                if (field == 14) utime = strtoull(p + 1, NULL, 10);
+                else if (field == 15) stime = strtoull(p + 1, NULL, 10);
+                else if (field == 24) rss = strtol(p + 1, NULL, 10);
+            }
+            p++;
+        }
+        pe->state = (int32_t)st;
+        pe->mem_kb = (int64_t)rss * page_kb;
+        pe->ticks = utime + stime;
+        pe->cpu_tenths = 0;
+
+        if (g_proc_init) {
+            for (int j = 0; j < g_prev_proc_count; j++) {
+                if (g_prev_procs[j].pid == pid) {
+                    if (pe->ticks >= g_prev_procs[j].ticks) {
+                        double pct = ((double)(pe->ticks - g_prev_procs[j].ticks) / (double)hz) / dt * 100.0;
+                        pe->cpu_tenths = (int32_t)round(pct * 10.0);
+                    }
+                    break;
+                }
+            }
+        }
+        count++;
+    }
+    closedir(d);
+
+    g_proc_count = count;
+    g_prev_proc_count = count;
+    for (int i = 0; i < count; i++) {
+        g_prev_procs[i].pid = g_procs[i].pid;
+        g_prev_procs[i].ticks = g_procs[i].ticks;
+    }
+    g_prev_proc_ts = now;
+    g_proc_init = true;
+}
+
+int32_t sys_proc_count(void) { return g_proc_count; }
+int32_t sys_proc_pid(int32_t i) { return (i >= 0 && i < g_proc_count) ? g_procs[i].pid : 0; }
+uint64_t sys_proc_name(int32_t i) { return (i >= 0 && i < g_proc_count) ? (uint64_t)(uintptr_t)g_procs[i].name : 0; }
+int32_t sys_proc_cpu_tenths(int32_t i) { return (i >= 0 && i < g_proc_count) ? g_procs[i].cpu_tenths : 0; }
+int64_t sys_proc_mem_kb(int32_t i) { return (i >= 0 && i < g_proc_count) ? g_procs[i].mem_kb : 0; }
+int32_t sys_proc_state(int32_t i) { return (i >= 0 && i < g_proc_count) ? g_procs[i].state : 0; }
+bool sys_proc_kill(int32_t pid, int32_t sig) { return (pid > 1) && (kill(pid, sig) == 0); }
+
+/* ---- Process Spawning (double-fork, no zombies) ---- */
+static void spawn_sh(const char *cmd) {
+    pid_t p = fork();
+    if (p == 0) {
+        setsid();
+        if (fork() == 0) {
+            int dn = open("/dev/null", O_RDWR);
+            if (dn >= 0) { dup2(dn, 0); dup2(dn, 1); dup2(dn, 2); close(dn); }
+            execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
+            _exit(127);
+        }
+        _exit(0);
+    } else if (p > 0) {
+        waitpid(p, NULL, 0);
+    }
+}
+
+void sys_spawn_cmd(gs_str_t cmd) {
+    char buf[512];
+    gs_to_cstr(cmd, buf, sizeof(buf));
+    if (buf[0]) spawn_sh(buf);
+}
+
+void sys_spawn_self(gs_str_t arg) {
+    char exe[256], abuf[64];
+    ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (n <= 0) return;
+    exe[n] = '\0';
+    gs_to_cstr(arg, abuf, sizeof(abuf));
+    pid_t p = fork();
+    if (p == 0) {
+        setsid();
+        if (fork() == 0) {
+            int dn = open("/dev/null", O_RDWR);
+            if (dn >= 0) { dup2(dn, 0); dup2(dn, 1); dup2(dn, 2); close(dn); }
+            execl(exe, exe, abuf, (char *)NULL);
+            _exit(127);
+        }
+        _exit(0);
+    } else if (p > 0) {
+        waitpid(p, NULL, 0);
+    }
+}
+
+/* ---- Desktop App Launcher ---- */
+#define MAX_APPS 256
+typedef struct {
+    char name[96];
+    char comment[128];
+    char exec[256];
+    bool terminal;
+} app_entry_t;
+
+static app_entry_t *g_apps = NULL;
+static int g_app_count = 0;
+
+static int cmp_apps(const void *a, const void *b) {
+    return strcasecmp(((const app_entry_t *)a)->name, ((const app_entry_t *)b)->name);
+}
+
+static void scan_desktop_dir(const char *dir) {
+    DIR *d = opendir(dir);
+    if (!d) return;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL && g_app_count < MAX_APPS) {
+        size_t len = strlen(de->d_name);
+        if (len < 9 || strcmp(de->d_name + len - 8, ".desktop") != 0) continue;
+        char path[512];
+        snprintf(path, sizeof(path), "%s/%s", dir, de->d_name);
+        FILE *f = fopen(path, "r");
+        if (!f) continue;
+        bool in_entry = false, no_disp = false, is_app = false, term = false;
+        char name[96] = "", comment[128] = "", exec_cmd[256] = "";
+        char line[512];
+        while (fgets(line, sizeof(line), f)) {
+            char *nl = strpbrk(line, "\r\n");
+            if (nl) *nl = '\0';
+            if (line[0] == '[') {
+                in_entry = (strcmp(line, "[Desktop Entry]") == 0);
+                continue;
+            }
+            if (!in_entry) continue;
+            if (strcmp(line, "Type=Application") == 0) is_app = true;
+            else if (strcmp(line, "NoDisplay=true") == 0 || strcmp(line, "Hidden=true") == 0) no_disp = true;
+            else if (strcmp(line, "Terminal=true") == 0) term = true;
+            else if (strncmp(line, "Name=", 5) == 0 && !name[0]) snprintf(name, sizeof(name), "%s", line + 5);
+            else if (strncmp(line, "Comment=", 8) == 0 && !comment[0]) snprintf(comment, sizeof(comment), "%s", line + 8);
+            else if (strncmp(line, "Exec=", 5) == 0 && !exec_cmd[0]) snprintf(exec_cmd, sizeof(exec_cmd), "%s", line + 5);
+        }
+        fclose(f);
+        if (is_app && !no_disp && name[0] && exec_cmd[0]) {
+            bool dup = false;
+            for (int i = 0; i < g_app_count; i++) {
+                if (strcmp(g_apps[i].name, name) == 0) { dup = true; break; }
+            }
+            if (!dup) {
+                app_entry_t *ae = &g_apps[g_app_count++];
+                snprintf(ae->name, sizeof(ae->name), "%s", name);
+                snprintf(ae->comment, sizeof(ae->comment), "%s", comment);
+                snprintf(ae->exec, sizeof(ae->exec), "%s", exec_cmd);
+                ae->terminal = term;
+            }
+        }
+    }
+    closedir(d);
+}
+
+void sys_app_scan(void) {
+    if (!g_apps) g_apps = calloc(MAX_APPS, sizeof(app_entry_t));
+    if (!g_apps) return;
+    g_app_count = 0;
+    const char *home = getenv("HOME");
+    if (home) {
+        char local[256];
+        snprintf(local, sizeof(local), "%s/.local/share/applications", home);
+        scan_desktop_dir(local);
+    }
+    scan_desktop_dir("/usr/local/share/applications");
+    scan_desktop_dir("/usr/share/applications");
+    if (g_app_count > 1) qsort(g_apps, (size_t)g_app_count, sizeof(app_entry_t), cmp_apps);
+}
+
+void sys_app_clear(void) {
+    free(g_apps);
+    g_apps = NULL;
+    g_app_count = 0;
+}
+
+int32_t sys_app_count(void) { return g_app_count; }
+uint64_t sys_app_name(int32_t i) { return (g_apps && i >= 0 && i < g_app_count) ? (uint64_t)(uintptr_t)g_apps[i].name : 0; }
+uint64_t sys_app_comment(int32_t i) { return (g_apps && i >= 0 && i < g_app_count) ? (uint64_t)(uintptr_t)g_apps[i].comment : 0; }
+
+void sys_app_launch(int32_t i) {
+    if (!g_apps || i < 0 || i >= g_app_count) return;
+    char cleaned[300];
+    int o = 0;
+    const char *s = g_apps[i].exec;
+    while (*s && o < 280) {
+        if (*s == '%' && s[1]) { s += 2; continue; }
+        cleaned[o++] = *s++;
+    }
+    cleaned[o] = '\0';
+    if (g_apps[i].terminal) {
+        char cmd[340];
+        snprintf(cmd, sizeof(cmd), "foot -e %s", cleaned);
+        spawn_sh(cmd);
+    } else {
+        spawn_sh(cleaned);
+    }
+}
+
+/* ---- Audio (PipeWire / WirePlumber via wpctl on-demand) ---- */
+#define MAX_AUDIO_DEVS 16
+typedef struct {
+    int32_t id;
+    char name[96];
+    bool is_default;
+} audio_dev_t;
+
+static audio_dev_t g_sinks[MAX_AUDIO_DEVS];
+static int g_sink_count = 0;
+static audio_dev_t g_sources[MAX_AUDIO_DEVS];
+static int g_source_count = 0;
+static int32_t g_sink_vol = 50;
+static bool g_sink_muted = false;
+static int32_t g_source_vol = 100;
+static bool g_source_muted = false;
+
+static void parse_wpctl_vol(const char *target, int32_t *vol_out, bool *mute_out) {
+    char cmd[128];
+    snprintf(cmd, sizeof(cmd), "wpctl get-volume %s 2>/dev/null", target);
+    FILE *f = popen(cmd, "r");
+    if (!f) return;
+    char line[128];
+    if (fgets(line, sizeof(line), f)) {
+        double v = 0.0;
+        if (sscanf(line, "Volume: %lf", &v) == 1) {
+            *vol_out = (int32_t)round(v * 100.0);
+        }
+        *mute_out = (strstr(line, "MUTED") != NULL);
+    }
+    pclose(f);
+}
+
+void sys_audio_refresh(void) {
+    parse_wpctl_vol("@DEFAULT_AUDIO_SINK@", &g_sink_vol, &g_sink_muted);
+    parse_wpctl_vol("@DEFAULT_AUDIO_SOURCE@", &g_source_vol, &g_source_muted);
+    g_sink_count = 0;
+    g_source_count = 0;
+    FILE *f = popen("wpctl status 2>/dev/null", "r");
+    if (!f) return;
+    char line[256];
+    int section = 0; /* 1=audio, 2=sinks, 3=sources */
+    while (fgets(line, sizeof(line), f)) {
+        if (strncmp(line, "Audio", 5) == 0) { section = 1; continue; }
+        if (strncmp(line, "Video", 5) == 0 || strncmp(line, "Settings", 8) == 0) { section = 0; continue; }
+        if (section == 0) continue;
+        if (strstr(line, "Sinks:")) { section = 2; continue; }
+        if (strstr(line, "Sources:")) { section = 3; continue; }
+        if (strstr(line, "Filters:") || strstr(line, "Streams:") || strstr(line, "Devices:")) { section = 1; continue; }
+        if (section == 2 || section == 3) {
+            char *p = line;
+            bool is_def = false;
+            while (*p && !isdigit((unsigned char)*p)) {
+                if (*p == '*') is_def = true;
+                p++;
+            }
+            if (!isdigit((unsigned char)*p)) continue;
+            int id = atoi(p);
+            char *dot = strchr(p, '.');
+            if (!dot) continue;
+            dot++;
+            while (*dot == ' ') dot++;
+            char *br = strstr(dot, "[vol:");
+            if (br) *br = '\0';
+            char *nl = strpbrk(dot, "\r\n");
+            if (nl) *nl = '\0';
+            size_t len = strlen(dot);
+            while (len > 0 && dot[len - 1] == ' ') dot[--len] = '\0';
+            if (section == 2 && g_sink_count < MAX_AUDIO_DEVS) {
+                g_sinks[g_sink_count].id = id;
+                snprintf(g_sinks[g_sink_count].name, 96, "%s", dot);
+                g_sinks[g_sink_count].is_default = is_def;
+                g_sink_count++;
+            } else if (section == 3 && g_source_count < MAX_AUDIO_DEVS) {
+                g_sources[g_source_count].id = id;
+                snprintf(g_sources[g_source_count].name, 96, "%s", dot);
+                g_sources[g_source_count].is_default = is_def;
+                g_source_count++;
+            }
+        }
+    }
+    pclose(f);
+}
+
+int32_t sys_audio_sink_vol(void) { return g_sink_vol; }
+bool sys_audio_sink_muted(void) { return g_sink_muted; }
+int32_t sys_audio_source_vol(void) { return g_source_vol; }
+bool sys_audio_source_muted(void) { return g_source_muted; }
+int32_t sys_audio_sink_count(void) { return g_sink_count; }
+int32_t sys_audio_sink_id(int32_t i) { return (i >= 0 && i < g_sink_count) ? g_sinks[i].id : 0; }
+uint64_t sys_audio_sink_name(int32_t i) { return (i >= 0 && i < g_sink_count) ? (uint64_t)(uintptr_t)g_sinks[i].name : 0; }
+bool sys_audio_sink_is_default(int32_t i) { return (i >= 0 && i < g_sink_count) ? g_sinks[i].is_default : false; }
+int32_t sys_audio_source_count(void) { return g_source_count; }
+int32_t sys_audio_source_id(int32_t i) { return (i >= 0 && i < g_source_count) ? g_sources[i].id : 0; }
+uint64_t sys_audio_source_name(int32_t i) { return (i >= 0 && i < g_source_count) ? (uint64_t)(uintptr_t)g_sources[i].name : 0; }
+bool sys_audio_source_is_default(int32_t i) { return (i >= 0 && i < g_source_count) ? g_sources[i].is_default : false; }
+
+static void run_sync(const char *cmd) { int r = system(cmd); (void)r; }
+
+void sys_audio_set_sink_vol(int32_t pct) {
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    char cmd[128];
+    snprintf(cmd, sizeof(cmd), "wpctl set-volume @DEFAULT_AUDIO_SINK@ %d%% 2>/dev/null", pct);
+    run_sync(cmd);
+    g_sink_vol = pct;
+}
+void sys_audio_toggle_sink_mute(void) {
+    run_sync("wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle 2>/dev/null");
+    g_sink_muted = !g_sink_muted;
+}
+void sys_audio_set_default_sink(int32_t id) {
+    char cmd[128];
+    snprintf(cmd, sizeof(cmd), "wpctl set-default %d 2>/dev/null", id);
+    run_sync(cmd);
+    sys_audio_refresh();
+}
+void sys_audio_set_source_vol(int32_t pct) {
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    char cmd[128];
+    snprintf(cmd, sizeof(cmd), "wpctl set-volume @DEFAULT_AUDIO_SOURCE@ %d%% 2>/dev/null", pct);
+    run_sync(cmd);
+    g_source_vol = pct;
+}
+void sys_audio_toggle_source_mute(void) {
+    run_sync("wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle 2>/dev/null");
+    g_source_muted = !g_source_muted;
+}
+void sys_audio_set_default_source(int32_t id) {
+    char cmd[128];
+    snprintf(cmd, sizeof(cmd), "wpctl set-default %d 2>/dev/null", id);
+    run_sync(cmd);
+    sys_audio_refresh();
+}
+
+/* ---- D-Bus: NetworkManager, BlueZ, login1 ---- */
+static DBusConnection *g_dbus = NULL;
+static int g_dbus_fd = -1;
+
+static dbus_bool_t watch_add(DBusWatch *w, void *data) {
+    (void)data;
+    if (dbus_watch_get_enabled(w) && (dbus_watch_get_flags(w) & DBUS_WATCH_READABLE)) {
+        g_dbus_fd = dbus_watch_get_unix_fd(w);
+    }
+    return TRUE;
+}
+static void watch_remove(DBusWatch *w, void *data) { (void)w; (void)data; }
+static void watch_toggle(DBusWatch *w, void *data) { (void)w; (void)data; }
+
+int32_t sys_dbus_init(void) {
+    DBusError err;
+    dbus_error_init(&err);
+    g_dbus = dbus_bus_get(DBUS_BUS_SYSTEM, &err);
+    if (dbus_error_is_set(&err) || !g_dbus) {
+        dbus_error_free(&err);
+        return -1;
+    }
+    dbus_connection_set_exit_on_disconnect(g_dbus, FALSE);
+    dbus_connection_set_watch_functions(g_dbus, watch_add, watch_remove, watch_toggle, NULL, NULL);
+    dbus_bus_add_match(g_dbus, "type='signal',interface='org.freedesktop.NetworkManager',member='StateChanged'", &err);
+    dbus_error_free(&err);
+    dbus_bus_add_match(g_dbus, "type='signal',sender='org.freedesktop.NetworkManager',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged'", &err);
+    dbus_error_free(&err);
+    dbus_bus_add_match(g_dbus, "type='signal',sender='org.bluez',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged'", &err);
+    dbus_error_free(&err);
+    dbus_connection_flush(g_dbus);
+    return g_dbus_fd;
+}
+
+void sys_dbus_shutdown(void) {
+    if (g_dbus) { dbus_connection_unref(g_dbus); g_dbus = NULL; }
+    g_dbus_fd = -1;
+}
+
+bool sys_dbus_dispatch(void) {
+    if (!g_dbus) return false;
+    bool changed = false;
+    dbus_connection_read_write(g_dbus, 0);
+    DBusMessage *msg;
+    while ((msg = dbus_connection_pop_message(g_dbus)) != NULL) {
+        if (dbus_message_get_type(msg) == DBUS_MESSAGE_TYPE_SIGNAL) changed = true;
+        dbus_message_unref(msg);
+    }
+    return changed;
+}
+
+/* Helper: D-Bus Properties.Get */
+static DBusMessage *dbus_get_prop(const char *dest, const char *path, const char *iface, const char *prop) {
+    if (!g_dbus) return NULL;
+    DBusMessage *msg = dbus_message_new_method_call(dest, path, "org.freedesktop.DBus.Properties", "Get");
+    if (!msg) return NULL;
+    dbus_message_append_args(msg, DBUS_TYPE_STRING, &iface, DBUS_TYPE_STRING, &prop, DBUS_TYPE_INVALID);
+    DBusError err; dbus_error_init(&err);
+    DBusMessage *rep = dbus_connection_send_with_reply_and_block(g_dbus, msg, 400, &err);
+    dbus_message_unref(msg);
+    dbus_error_free(&err);
+    return rep;
+}
+
+static bool dbus_get_bool_prop(const char *dest, const char *path, const char *iface, const char *prop, bool def) {
+    DBusMessage *rep = dbus_get_prop(dest, path, iface, prop);
+    if (!rep) return def;
+    DBusMessageIter it, var;
+    bool val = def;
+    if (dbus_message_iter_init(rep, &it) && dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_VARIANT) {
+        dbus_message_iter_recurse(&it, &var);
+        if (dbus_message_iter_get_arg_type(&var) == DBUS_TYPE_BOOLEAN) {
+            dbus_bool_t b = FALSE;
+            dbus_message_iter_get_basic(&var, &b);
+            val = (b != FALSE);
+        }
+    }
+    dbus_message_unref(rep);
+    return val;
+}
+
+static uint32_t dbus_get_u32_prop(const char *dest, const char *path, const char *iface, const char *prop, uint32_t def) {
+    DBusMessage *rep = dbus_get_prop(dest, path, iface, prop);
+    if (!rep) return def;
+    DBusMessageIter it, var;
+    uint32_t val = def;
+    if (dbus_message_iter_init(rep, &it) && dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_VARIANT) {
+        dbus_message_iter_recurse(&it, &var);
+        if (dbus_message_iter_get_arg_type(&var) == DBUS_TYPE_UINT32) {
+            dbus_message_iter_get_basic(&var, &val);
+        }
+    }
+    dbus_message_unref(rep);
+    return val;
+}
+
+static void dbus_get_str_prop(const char *dest, const char *path, const char *iface, const char *prop, char *out, size_t cap) {
+    out[0] = '\0';
+    DBusMessage *rep = dbus_get_prop(dest, path, iface, prop);
+    if (!rep) return;
+    DBusMessageIter it, var;
+    if (dbus_message_iter_init(rep, &it) && dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_VARIANT) {
+        dbus_message_iter_recurse(&it, &var);
+        if (dbus_message_iter_get_arg_type(&var) == DBUS_TYPE_STRING ||
+            dbus_message_iter_get_arg_type(&var) == DBUS_TYPE_OBJECT_PATH) {
+            const char *s = NULL;
+            dbus_message_iter_get_basic(&var, &s);
+            if (s) snprintf(out, cap, "%s", s);
+        }
+    }
+    dbus_message_unref(rep);
+}
+
+static void dbus_set_bool_prop(const char *dest, const char *path, const char *iface, const char *prop, bool val) {
+    if (!g_dbus) return;
+    DBusMessage *msg = dbus_message_new_method_call(dest, path, "org.freedesktop.DBus.Properties", "Set");
+    if (!msg) return;
+    DBusMessageIter it, var;
+    dbus_message_iter_init_append(msg, &it);
+    dbus_message_iter_append_basic(&it, DBUS_TYPE_STRING, &iface);
+    dbus_message_iter_append_basic(&it, DBUS_TYPE_STRING, &prop);
+    dbus_message_iter_open_container(&it, DBUS_TYPE_VARIANT, "b", &var);
+    dbus_bool_t b = val ? TRUE : FALSE;
+    dbus_message_iter_append_basic(&var, DBUS_TYPE_BOOLEAN, &b);
+    dbus_message_iter_close_container(&it, &var);
+    DBusError err; dbus_error_init(&err);
+    DBusMessage *rep = dbus_connection_send_with_reply_and_block(g_dbus, msg, 500, &err);
+    dbus_message_unref(msg);
+    if (rep) dbus_message_unref(rep);
+    dbus_error_free(&err);
+}
+
+/* ---- NetworkManager ---- */
+#define MAX_APS 24
+typedef struct {
+    char ssid[64];
+    int32_t strength;
+    bool active;
+} wifi_ap_t;
+
+static int32_t g_net_type = 0;
+static char g_net_label[64] = "Offline";
+static char g_net_ip[64] = "";
+static bool g_net_has_wifi = false;
+static bool g_net_wifi_en = false;
+static char g_wifi_dev_path[128] = "";
+static char g_active_conn_path[128] = "";
+static wifi_ap_t g_aps[MAX_APS];
+static int g_ap_count = 0;
+
+void sys_net_refresh(void) {
+    g_net_type = 0;
+    snprintf(g_net_label, sizeof(g_net_label), "Offline");
+    g_net_ip[0] = '\0';
+    g_net_has_wifi = false;
+    g_wifi_dev_path[0] = '\0';
+    g_active_conn_path[0] = '\0';
+    g_ap_count = 0;
+    if (!g_dbus) return;
+
+    g_net_wifi_en = dbus_get_bool_prop("org.freedesktop.NetworkManager",
+        "/org/freedesktop/NetworkManager", "org.freedesktop.NetworkManager", "WirelessEnabled", false);
+
+    DBusMessage *rep = dbus_get_prop("org.freedesktop.NetworkManager",
+        "/org/freedesktop/NetworkManager", "org.freedesktop.NetworkManager", "Devices");
+    if (!rep) return;
+    DBusMessageIter it, var, arr;
+    if (dbus_message_iter_init(rep, &it) && dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_VARIANT) {
+        dbus_message_iter_recurse(&it, &var);
+        if (dbus_message_iter_get_arg_type(&var) == DBUS_TYPE_ARRAY) {
+            dbus_message_iter_recurse(&var, &arr);
+            while (dbus_message_iter_get_arg_type(&arr) == DBUS_TYPE_OBJECT_PATH) {
+                const char *dpath = NULL;
+                dbus_message_iter_get_basic(&arr, &dpath);
+                if (dpath) {
+                    uint32_t dtype = dbus_get_u32_prop("org.freedesktop.NetworkManager", dpath, "org.freedesktop.NetworkManager.Device", "DeviceType", 0);
+                    uint32_t state = dbus_get_u32_prop("org.freedesktop.NetworkManager", dpath, "org.freedesktop.NetworkManager.Device", "State", 0);
+                    if (dtype == 2) { /* Wi-Fi */
+                        g_net_has_wifi = true;
+                        snprintf(g_wifi_dev_path, sizeof(g_wifi_dev_path), "%s", dpath);
+                    }
+                    if (state == 100 && (dtype == 1 || dtype == 2)) { /* Activated */
+                        char iface[64];
+                        dbus_get_str_prop("org.freedesktop.NetworkManager", dpath, "org.freedesktop.NetworkManager.Device", "Interface", iface, sizeof(iface));
+                        dbus_get_str_prop("org.freedesktop.NetworkManager", dpath, "org.freedesktop.NetworkManager.Device", "ActiveConnection", g_active_conn_path, sizeof(g_active_conn_path));
+                        if (dtype == 1 && g_net_type == 0) {
+                            g_net_type = 1;
+                            snprintf(g_net_label, sizeof(g_net_label), "%s", iface[0] ? iface : "Ethernet");
+                        } else if (dtype == 2) {
+                            g_net_type = 2;
+                            char ap_path[128];
+                            dbus_get_str_prop("org.freedesktop.NetworkManager", dpath, "org.freedesktop.NetworkManager.Device.Wireless", "ActiveAccessPoint", ap_path, sizeof(ap_path));
+                            snprintf(g_net_label, sizeof(g_net_label), "%s", iface[0] ? iface : "Wi-Fi");
+                            if (ap_path[0] && strcmp(ap_path, "/") != 0) {
+                                DBusMessage *srep = dbus_get_prop("org.freedesktop.NetworkManager", ap_path, "org.freedesktop.NetworkManager.AccessPoint", "Ssid");
+                                if (srep) {
+                                    DBusMessageIter si, sv, sa;
+                                    if (dbus_message_iter_init(srep, &si) && dbus_message_iter_get_arg_type(&si) == DBUS_TYPE_VARIANT) {
+                                        dbus_message_iter_recurse(&si, &sv);
+                                        if (dbus_message_iter_get_arg_type(&sv) == DBUS_TYPE_ARRAY) {
+                                            dbus_message_iter_recurse(&sv, &sa);
+                                            const uint8_t *bytes = NULL; int blen = 0;
+                                            dbus_message_iter_get_fixed_array(&sa, &bytes, &blen);
+                                            if (bytes && blen > 0) {
+                                                int cl = blen < 63 ? blen : 63;
+                                                memcpy(g_net_label, bytes, (size_t)cl);
+                                                g_net_label[cl] = '\0';
+                                            }
+                                        }
+                                    }
+                                    dbus_message_unref(srep);
+                                }
+                            }
+                        }
+                        /* IPv4 address */
+                        char ip4_path[128];
+                        dbus_get_str_prop("org.freedesktop.NetworkManager", dpath, "org.freedesktop.NetworkManager.Device", "Ip4Config", ip4_path, sizeof(ip4_path));
+                        if (ip4_path[0] && strcmp(ip4_path, "/") != 0) {
+                            DBusMessage *irep = dbus_get_prop("org.freedesktop.NetworkManager", ip4_path, "org.freedesktop.NetworkManager.IP4Config", "AddressData");
+                            if (irep) {
+                                DBusMessageIter ii, iv, ia, ad, de, kv;
+                                if (dbus_message_iter_init(irep, &ii) && dbus_message_iter_get_arg_type(&ii) == DBUS_TYPE_VARIANT) {
+                                    dbus_message_iter_recurse(&ii, &iv);
+                                    if (dbus_message_iter_get_arg_type(&iv) == DBUS_TYPE_ARRAY) {
+                                        dbus_message_iter_recurse(&iv, &ia);
+                                        if (dbus_message_iter_get_arg_type(&ia) == DBUS_TYPE_ARRAY) {
+                                            dbus_message_iter_recurse(&ia, &ad);
+                                            while (dbus_message_iter_get_arg_type(&ad) == DBUS_TYPE_DICT_ENTRY) {
+                                                dbus_message_iter_recurse(&ad, &de);
+                                                const char *k = NULL;
+                                                dbus_message_iter_get_basic(&de, &k);
+                                                if (k && strcmp(k, "address") == 0) {
+                                                    dbus_message_iter_next(&de);
+                                                    dbus_message_iter_recurse(&de, &kv);
+                                                    const char *addr = NULL;
+                                                    if (dbus_message_iter_get_arg_type(&kv) == DBUS_TYPE_STRING) {
+                                                        dbus_message_iter_get_basic(&kv, &addr);
+                                                        if (addr) snprintf(g_net_ip, sizeof(g_net_ip), "%s", addr);
+                                                    }
+                                                }
+                                                dbus_message_iter_next(&ad);
+                                            }
+                                        }
+                                    }
+                                }
+                                dbus_message_unref(irep);
+                            }
+                        }
+                    }
+                }
+                dbus_message_iter_next(&arr);
+            }
+        }
+    }
+    dbus_message_unref(rep);
+
+    /* List Wi-Fi APs if wireless device exists */
+    if (g_net_has_wifi && g_net_wifi_en && g_wifi_dev_path[0]) {
+        DBusMessage *aprep = dbus_get_prop("org.freedesktop.NetworkManager", g_wifi_dev_path,
+            "org.freedesktop.NetworkManager.Device.Wireless", "AccessPoints");
+        if (aprep) {
+            DBusMessageIter ai, av, aa;
+            if (dbus_message_iter_init(aprep, &ai) && dbus_message_iter_get_arg_type(&ai) == DBUS_TYPE_VARIANT) {
+                dbus_message_iter_recurse(&ai, &av);
+                if (dbus_message_iter_get_arg_type(&av) == DBUS_TYPE_ARRAY) {
+                    dbus_message_iter_recurse(&av, &aa);
+                    while (dbus_message_iter_get_arg_type(&aa) == DBUS_TYPE_OBJECT_PATH && g_ap_count < MAX_APS) {
+                        const char *ap = NULL;
+                        dbus_message_iter_get_basic(&aa, &ap);
+                        if (ap) {
+                            char ssid[64] = "";
+                            DBusMessage *sr = dbus_get_prop("org.freedesktop.NetworkManager", ap, "org.freedesktop.NetworkManager.AccessPoint", "Ssid");
+                            if (sr) {
+                                DBusMessageIter si, sv, sa;
+                                if (dbus_message_iter_init(sr, &si) && dbus_message_iter_get_arg_type(&si) == DBUS_TYPE_VARIANT) {
+                                    dbus_message_iter_recurse(&si, &sv);
+                                    if (dbus_message_iter_get_arg_type(&sv) == DBUS_TYPE_ARRAY) {
+                                        dbus_message_iter_recurse(&sv, &sa);
+                                        const uint8_t *b = NULL; int bl = 0;
+                                        dbus_message_iter_get_fixed_array(&sa, &b, &bl);
+                                        if (b && bl > 0) { int cl = bl < 63 ? bl : 63; memcpy(ssid, b, (size_t)cl); ssid[cl] = '\0'; }
+                                    }
+                                }
+                                dbus_message_unref(sr);
+                            }
+                            if (ssid[0]) {
+                                bool dup = false;
+                                for (int k = 0; k < g_ap_count; k++) if (strcmp(g_aps[k].ssid, ssid) == 0) dup = true;
+                                if (!dup) {
+                                    uint8_t str = 0;
+                                    DBusMessage *strr = dbus_get_prop("org.freedesktop.NetworkManager", ap, "org.freedesktop.NetworkManager.AccessPoint", "Strength");
+                                    if (strr) {
+                                        DBusMessageIter ti, tv;
+                                        if (dbus_message_iter_init(strr, &ti) && dbus_message_iter_get_arg_type(&ti) == DBUS_TYPE_VARIANT) {
+                                            dbus_message_iter_recurse(&ti, &tv);
+                                            if (dbus_message_iter_get_arg_type(&tv) == DBUS_TYPE_BYTE) dbus_message_iter_get_basic(&tv, &str);
+                                        }
+                                        dbus_message_unref(strr);
+                                    }
+                                    snprintf(g_aps[g_ap_count].ssid, 64, "%s", ssid);
+                                    g_aps[g_ap_count].strength = (int32_t)str;
+                                    g_aps[g_ap_count].active = (g_net_type == 2 && strcmp(g_net_label, ssid) == 0);
+                                    g_ap_count++;
+                                }
+                            }
+                        }
+                        dbus_message_iter_next(&aa);
+                    }
+                }
+            }
+            dbus_message_unref(aprep);
+        }
+    }
+}
+
+int32_t sys_net_type(void) { return g_net_type; }
+uint64_t sys_net_label(void) { return (uint64_t)(uintptr_t)g_net_label; }
+uint64_t sys_net_ip(void) { return (uint64_t)(uintptr_t)g_net_ip; }
+bool sys_net_has_wifi(void) { return g_net_has_wifi; }
+bool sys_net_wifi_enabled(void) { return g_net_wifi_en; }
+int32_t sys_net_ap_count(void) { return g_ap_count; }
+uint64_t sys_net_ap_ssid(int32_t i) { return (i >= 0 && i < g_ap_count) ? (uint64_t)(uintptr_t)g_aps[i].ssid : 0; }
+int32_t sys_net_ap_strength(int32_t i) { return (i >= 0 && i < g_ap_count) ? g_aps[i].strength : 0; }
+bool sys_net_ap_active(int32_t i) { return (i >= 0 && i < g_ap_count) ? g_aps[i].active : false; }
+
+void sys_net_set_wifi(bool enabled) {
+    dbus_set_bool_prop("org.freedesktop.NetworkManager",
+        "/org/freedesktop/NetworkManager", "org.freedesktop.NetworkManager", "WirelessEnabled", enabled);
+    sys_net_refresh();
+}
+
+void sys_net_scan_wifi(void) {
+    if (!g_dbus || !g_wifi_dev_path[0]) return;
+    DBusMessage *msg = dbus_message_new_method_call("org.freedesktop.NetworkManager", g_wifi_dev_path,
+        "org.freedesktop.NetworkManager.Device.Wireless", "RequestScan");
+    if (!msg) return;
+    DBusMessageIter it, arr;
+    dbus_message_iter_init_append(msg, &it);
+    dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "{sv}", &arr);
+    dbus_message_iter_close_container(&it, &arr);
+    dbus_connection_send(g_dbus, msg, NULL);
+    dbus_connection_flush(g_dbus);
+    dbus_message_unref(msg);
+}
+
+void sys_net_connect_wifi(gs_str_t ssid) {
+    char sbuf[128], cmd[256];
+    gs_to_cstr(ssid, sbuf, sizeof(sbuf));
+    if (!sbuf[0]) return;
+    snprintf(cmd, sizeof(cmd), "nmcli device wifi connect '%s' 2>/dev/null &", sbuf);
+    spawn_sh(cmd);
+}
+
+void sys_net_disconnect(void) {
+    if (!g_dbus || !g_active_conn_path[0]) return;
+    DBusMessage *msg = dbus_message_new_method_call("org.freedesktop.NetworkManager",
+        "/org/freedesktop/NetworkManager", "org.freedesktop.NetworkManager", "DeactivateConnection");
+    if (!msg) return;
+    const char *p = g_active_conn_path;
+    dbus_message_append_args(msg, DBUS_TYPE_OBJECT_PATH, &p, DBUS_TYPE_INVALID);
+    DBusError err; dbus_error_init(&err);
+    DBusMessage *rep = dbus_connection_send_with_reply_and_block(g_dbus, msg, 500, &err);
+    dbus_message_unref(msg);
+    if (rep) dbus_message_unref(rep);
+    dbus_error_free(&err);
+    sys_net_refresh();
+}
+
+/* ---- BlueZ via D-Bus ---- */
+#define MAX_BT_DEVS 24
+typedef struct {
+    char path[128];
+    char name[64];
+    char addr[32];
+    bool connected;
+    bool paired;
+} bt_dev_t;
+
+static bool g_bt_present = false;
+static bool g_bt_powered = false;
+static char g_bt_adapter[128] = "";
+static bt_dev_t g_bt_devs[MAX_BT_DEVS];
+static int g_bt_count = 0;
+
+void sys_bt_refresh(void) {
+    g_bt_present = false;
+    g_bt_powered = false;
+    g_bt_adapter[0] = '\0';
+    g_bt_count = 0;
+    if (!g_dbus) return;
+
+    DBusMessage *msg = dbus_message_new_method_call("org.bluez", "/",
+        "org.freedesktop.DBus.ObjectManager", "GetManagedObjects");
+    if (!msg) return;
+    DBusError err; dbus_error_init(&err);
+    DBusMessage *rep = dbus_connection_send_with_reply_and_block(g_dbus, msg, 300, &err);
+    dbus_message_unref(msg);
+    dbus_error_free(&err);
+    if (!rep) return;
+
+    DBusMessageIter it, objs, obj, ifaces, iface, props, prop, val;
+    if (dbus_message_iter_init(rep, &it) && dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_ARRAY) {
+        dbus_message_iter_recurse(&it, &objs);
+        while (dbus_message_iter_get_arg_type(&objs) == DBUS_TYPE_DICT_ENTRY) {
+            dbus_message_iter_recurse(&objs, &obj);
+            const char *opath = NULL;
+            dbus_message_iter_get_basic(&obj, &opath);
+            dbus_message_iter_next(&obj);
+            dbus_message_iter_recurse(&obj, &ifaces);
+            while (dbus_message_iter_get_arg_type(&ifaces) == DBUS_TYPE_DICT_ENTRY) {
+                dbus_message_iter_recurse(&ifaces, &iface);
+                const char *iname = NULL;
+                dbus_message_iter_get_basic(&iface, &iname);
+                dbus_message_iter_next(&iface);
+                if (iname && strcmp(iname, "org.bluez.Adapter1") == 0) {
+                    g_bt_present = true;
+                    snprintf(g_bt_adapter, sizeof(g_bt_adapter), "%s", opath);
+                    dbus_message_iter_recurse(&iface, &props);
+                    while (dbus_message_iter_get_arg_type(&props) == DBUS_TYPE_DICT_ENTRY) {
+                        dbus_message_iter_recurse(&props, &prop);
+                        const char *k = NULL; dbus_message_iter_get_basic(&prop, &k);
+                        dbus_message_iter_next(&prop);
+                        dbus_message_iter_recurse(&prop, &val);
+                        if (k && strcmp(k, "Powered") == 0 && dbus_message_iter_get_arg_type(&val) == DBUS_TYPE_BOOLEAN) {
+                            dbus_bool_t b = FALSE; dbus_message_iter_get_basic(&val, &b);
+                            g_bt_powered = (b != FALSE);
+                        }
+                        dbus_message_iter_next(&props);
+                    }
+                } else if (iname && strcmp(iname, "org.bluez.Device1") == 0 && g_bt_count < MAX_BT_DEVS) {
+                    bt_dev_t *bd = &g_bt_devs[g_bt_count];
+                    memset(bd, 0, sizeof(*bd));
+                    snprintf(bd->path, sizeof(bd->path), "%s", opath);
+                    dbus_message_iter_recurse(&iface, &props);
+                    while (dbus_message_iter_get_arg_type(&props) == DBUS_TYPE_DICT_ENTRY) {
+                        dbus_message_iter_recurse(&props, &prop);
+                        const char *k = NULL; dbus_message_iter_get_basic(&prop, &k);
+                        dbus_message_iter_next(&prop);
+                        dbus_message_iter_recurse(&prop, &val);
+                        int vt = dbus_message_iter_get_arg_type(&val);
+                        if (k && strcmp(k, "Alias") == 0 && vt == DBUS_TYPE_STRING) {
+                            const char *s = NULL; dbus_message_iter_get_basic(&val, &s);
+                            if (s) snprintf(bd->name, sizeof(bd->name), "%s", s);
+                        } else if (k && strcmp(k, "Address") == 0 && vt == DBUS_TYPE_STRING) {
+                            const char *s = NULL; dbus_message_iter_get_basic(&val, &s);
+                            if (s) snprintf(bd->addr, sizeof(bd->addr), "%s", s);
+                        } else if (k && strcmp(k, "Connected") == 0 && vt == DBUS_TYPE_BOOLEAN) {
+                            dbus_bool_t b = FALSE; dbus_message_iter_get_basic(&val, &b);
+                            bd->connected = (b != FALSE);
+                        } else if (k && strcmp(k, "Paired") == 0 && vt == DBUS_TYPE_BOOLEAN) {
+                            dbus_bool_t b = FALSE; dbus_message_iter_get_basic(&val, &b);
+                            bd->paired = (b != FALSE);
+                        }
+                        dbus_message_iter_next(&props);
+                    }
+                    if (!bd->name[0]) snprintf(bd->name, sizeof(bd->name), "%s", bd->addr);
+                    g_bt_count++;
+                }
+                dbus_message_iter_next(&ifaces);
+            }
+            dbus_message_iter_next(&objs);
+        }
+    }
+    dbus_message_unref(rep);
+}
+
+bool sys_bt_present(void) { return g_bt_present; }
+bool sys_bt_powered(void) { return g_bt_powered; }
+int32_t sys_bt_dev_count(void) { return g_bt_count; }
+uint64_t sys_bt_dev_name(int32_t i) { return (i >= 0 && i < g_bt_count) ? (uint64_t)(uintptr_t)g_bt_devs[i].name : 0; }
+uint64_t sys_bt_dev_addr(int32_t i) { return (i >= 0 && i < g_bt_count) ? (uint64_t)(uintptr_t)g_bt_devs[i].addr : 0; }
+bool sys_bt_dev_connected(int32_t i) { return (i >= 0 && i < g_bt_count) ? g_bt_devs[i].connected : false; }
+bool sys_bt_dev_paired(int32_t i) { return (i >= 0 && i < g_bt_count) ? g_bt_devs[i].paired : false; }
+
+void sys_bt_set_powered(bool on) {
+    if (!g_bt_adapter[0]) return;
+    dbus_set_bool_prop("org.bluez", g_bt_adapter, "org.bluez.Adapter1", "Powered", on);
+    sys_bt_refresh();
+}
+void sys_bt_scan(bool start) {
+    if (!g_dbus || !g_bt_adapter[0]) return;
+    DBusMessage *msg = dbus_message_new_method_call("org.bluez", g_bt_adapter,
+        "org.bluez.Adapter1", start ? "StartDiscovery" : "StopDiscovery");
+    if (!msg) return;
+    dbus_connection_send(g_dbus, msg, NULL);
+    dbus_connection_flush(g_dbus);
+    dbus_message_unref(msg);
+}
+void sys_bt_toggle_dev(int32_t i) {
+    if (!g_dbus || i < 0 || i >= g_bt_count) return;
+    const char *method = g_bt_devs[i].connected ? "Disconnect" : "Connect";
+    DBusMessage *msg = dbus_message_new_method_call("org.bluez", g_bt_devs[i].path, "org.bluez.Device1", method);
+    if (!msg) return;
+    dbus_connection_send(g_dbus, msg, NULL);
+    dbus_connection_flush(g_dbus);
+    dbus_message_unref(msg);
+}
+
+/* ---- Power Actions ---- */
+static void login1_call(const char *method) {
+    if (!g_dbus) return;
+    DBusMessage *msg = dbus_message_new_method_call("org.freedesktop.login1",
+        "/org/freedesktop/login1", "org.freedesktop.login1.Manager", method);
+    if (!msg) return;
+    dbus_bool_t interactive = TRUE;
+    dbus_message_append_args(msg, DBUS_TYPE_BOOLEAN, &interactive, DBUS_TYPE_INVALID);
+    dbus_connection_send(g_dbus, msg, NULL);
+    dbus_connection_flush(g_dbus);
+    dbus_message_unref(msg);
+}
+
+void sys_power_action(int32_t action) {
+    if (action == 0) {
+        spawn_sh("if command -v tao-lock >/dev/null 2>&1; then tao-lock; else swaylock; fi");
+    } else if (action == 1) {
+        spawn_sh("labwc --exit");
+    } else if (action == 2) {
+        login1_call("Suspend");
+    } else if (action == 3) {
+        login1_call("Reboot");
+    } else if (action == 4) {
+        login1_call("PowerOff");
+    }
+}
+
+/* ---- Persistent Settings ---- */
+int32_t sys_cfg_read_theme(void) {
+    const char *home = getenv("HOME");
+    if (!home) return 0;
+    char path[256];
+    snprintf(path, sizeof(path), "%s/.config/bar/config", home);
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    char line[128];
+    int32_t theme = 0;
+    while (fgets(line, sizeof(line), f)) {
+        if (sscanf(line, "theme=%d", &theme) == 1) break;
+    }
+    fclose(f);
+    return theme;
+}
+
+void sys_cfg_write_theme(int32_t theme_id) {
+    const char *home = getenv("HOME");
+    if (!home) return;
+    char dir[256], path[256];
+    snprintf(dir, sizeof(dir), "%s/.config/bar", home);
+    mkdir(dir, 0755);
+    snprintf(path, sizeof(path), "%s/config", dir);
+    FILE *f = fopen(path, "w");
+    if (f) {
+        fprintf(f, "theme=%d\n", theme_id);
+        fclose(f);
+    }
+    run_sync("pkill -USR1 -x bar 2>/dev/null || true");
+}
+
+static char *read_whole_file(const char *path, size_t *out_len) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (sz < 0 || sz > 2 * 1024 * 1024) { fclose(f); return NULL; }
+    char *buf = malloc((size_t)sz + 1);
+    if (!buf) { fclose(f); return NULL; }
+    size_t n = fread(buf, 1, (size_t)sz, f);
+    buf[n] = '\0';
+    fclose(f);
+    if (out_len) *out_len = n;
+    return buf;
+}
+
+static char *find_nontouch_device(char *txt, char **out_end) {
+    char *dev = strstr(txt, "<device category=\"non-touch\">");
+    if (!dev) return NULL;
+    char *end = strstr(dev, "</device>");
+    if (!end) return NULL;
+    if (out_end) *out_end = end;
+    return dev;
+}
+
+double sys_cfg_read_mouse_speed(void) {
+    const char *home = getenv("HOME");
+    if (!home) return 0.0;
+    char path[256];
+    snprintf(path, sizeof(path), "%s/.config/labwc/rc.xml", home);
+    char *txt = read_whole_file(path, NULL);
+    if (!txt) return 0.0;
+    double spd = 0.0;
+    char *dev_end = NULL;
+    char *dev = find_nontouch_device(txt, &dev_end);
+    char *p = dev ? strstr(dev, "<pointerSpeed>") : strstr(txt, "<pointerSpeed>");
+    if (p && (!dev_end || p < dev_end)) spd = atof(p + 14);
+    free(txt);
+    return spd;
+}
+
+int32_t sys_cfg_read_mouse_accel(void) {
+    const char *home = getenv("HOME");
+    if (!home) return 0;
+    char path[256];
+    snprintf(path, sizeof(path), "%s/.config/labwc/rc.xml", home);
+    char *txt = read_whole_file(path, NULL);
+    if (!txt) return 0;
+    int32_t flat = 0;
+    char *dev_end = NULL;
+    char *dev = find_nontouch_device(txt, &dev_end);
+    char *p = dev ? strstr(dev, "<accelProfile>flat</accelProfile>") : strstr(txt, "<accelProfile>flat</accelProfile>");
+    if (p && (!dev_end || p < dev_end)) flat = 1;
+    free(txt);
+    return flat;
+}
+
+void sys_cfg_write_mouse(double speed, int32_t accel) {
+    const char *home = getenv("HOME");
+    if (!home) return;
+    if (speed < -1.0) speed = -1.0;
+    if (speed > 1.0) speed = 1.0;
+    char path[256], tmp[270];
+    snprintf(path, sizeof(path), "%s/.config/labwc/rc.xml", home);
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    char *txt = read_whole_file(path, NULL);
+    if (!txt) return;
+
+    const char *prof = accel ? "flat" : "adaptive";
+    FILE *f = fopen(tmp, "w");
+    if (!f) { free(txt); return; }
+
+    char *dev_end = NULL;
+    char *dev = find_nontouch_device(txt, &dev_end);
+    char *ps = dev ? strstr(dev, "<pointerSpeed>") : NULL;
+    char *pe = (ps && ps < dev_end) ? strstr(ps, "</pointerSpeed>") : NULL;
+    char *as = dev ? strstr(dev, "<accelProfile>") : NULL;
+    char *ae = (as && as < dev_end) ? strstr(as, "</accelProfile>") : NULL;
+
+    if (ps && pe && pe < dev_end && as && ae && ae < dev_end) {
+        const char *cur = txt;
+        if (ps < as) {
+            fwrite(cur, 1, (size_t)(ps - cur), f);
+            fprintf(f, "<pointerSpeed>%.2f</pointerSpeed>", speed);
+            cur = pe + 15;
+            fwrite(cur, 1, (size_t)(as - cur), f);
+            fprintf(f, "<accelProfile>%s</accelProfile>", prof);
+            fputs(ae + 15, f);
+        } else {
+            fwrite(cur, 1, (size_t)(as - cur), f);
+            fprintf(f, "<accelProfile>%s</accelProfile>", prof);
+            cur = ae + 15;
+            fwrite(cur, 1, (size_t)(ps - cur), f);
+            fprintf(f, "<pointerSpeed>%.2f</pointerSpeed>", speed);
+            fputs(pe + 15, f);
+        }
+    } else {
+        char *end = strstr(txt, "</labwc_config>");
+        if (end) {
+            fwrite(txt, 1, (size_t)(end - txt), f);
+            fprintf(f, "  <libinput><device category=\"non-touch\"><pointerSpeed>%.2f</pointerSpeed><accelProfile>%s</accelProfile></device></libinput>\n</labwc_config>\n", speed, prof);
+        } else {
+            fputs(txt, f);
+        }
+    }
+    fclose(f);
+    free(txt);
+    rename(tmp, path);
+    run_sync("labwc --reconfigure 2>/dev/null || true");
+}
+
+static char g_xkb_layout[64] = "us";
+static char g_xkb_options[128] = "";
+
+static void load_xkb_env(void) {
+    g_xkb_layout[0] = '\0'; g_xkb_options[0] = '\0';
+    const char *home = getenv("HOME");
+    if (!home) return;
+    char path[256];
+    snprintf(path, sizeof(path), "%s/.config/labwc/environment", home);
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+    char line[256];
+    while (fgets(line, sizeof(line), f)) {
+        char *nl = strpbrk(line, "\r\n"); if (nl) *nl = '\0';
+        if (strncmp(line, "XKB_DEFAULT_LAYOUT=", 19) == 0) snprintf(g_xkb_layout, sizeof(g_xkb_layout), "%s", line + 19);
+        else if (strncmp(line, "XKB_DEFAULT_OPTIONS=", 20) == 0) snprintf(g_xkb_options, sizeof(g_xkb_options), "%s", line + 20);
+    }
+    fclose(f);
+}
+
+uint64_t sys_cfg_read_xkb_layout(void) { load_xkb_env(); return (uint64_t)(uintptr_t)g_xkb_layout; }
+uint64_t sys_cfg_read_xkb_options(void) { load_xkb_env(); return (uint64_t)(uintptr_t)g_xkb_options; }
+
+void sys_cfg_write_xkb(gs_str_t layout, gs_str_t options) {
+    const char *home = getenv("HOME");
+    if (!home) return;
+    char lbuf[64], obuf[128], path[256], tmp[270];
+    gs_to_cstr(layout, lbuf, sizeof(lbuf));
+    gs_to_cstr(options, obuf, sizeof(obuf));
+    snprintf(path, sizeof(path), "%s/.config/labwc/environment", home);
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    FILE *in = fopen(path, "r");
+    FILE *out = fopen(tmp, "w");
+    if (!out) { if (in) fclose(in); return; }
+    bool wrote_l = false, wrote_o = false;
+    if (in) {
+        char line[256];
+        while (fgets(line, sizeof(line), in)) {
+            if (strncmp(line, "XKB_DEFAULT_LAYOUT=", 19) == 0) {
+                fprintf(out, "XKB_DEFAULT_LAYOUT=%s\n", lbuf);
+                wrote_l = true;
+            } else if (strncmp(line, "XKB_DEFAULT_OPTIONS=", 20) == 0) {
+                fprintf(out, "XKB_DEFAULT_OPTIONS=%s\n", obuf);
+                wrote_o = true;
+            } else {
+                fputs(line, out);
+            }
+        }
+        fclose(in);
+    }
+    if (!wrote_l) fprintf(out, "XKB_DEFAULT_LAYOUT=%s\n", lbuf);
+    if (!wrote_o) fprintf(out, "XKB_DEFAULT_OPTIONS=%s\n", obuf);
+    fclose(out);
+    rename(tmp, path);
+    run_sync("labwc --reconfigure 2>/dev/null || true");
+}
+
+void sys_cfg_persist_display(gs_str_t name, int32_t w, int32_t h, int32_t refresh_mhz, double scale) {
+    const char *home = getenv("HOME");
+    if (!home) return;
+    char nbuf[64], path[256], tmp[270];
+    gs_to_cstr(name, nbuf, sizeof(nbuf));
+    snprintf(path, sizeof(path), "%s/.config/labwc/autostart", home);
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    FILE *in = fopen(path, "r");
+    FILE *out = fopen(tmp, "w");
+    if (!out) { if (in) fclose(in); return; }
+    double hz = refresh_mhz / 1000.0;
+    bool replaced = false;
+    if (in) {
+        char line[512];
+        while (fgets(line, sizeof(line), in)) {
+            if (!replaced && strstr(line, "wlr-randr") && strstr(line, "--output")) {
+                fprintf(out, "\"$HOME/.local/share/wlr-randr/usr/bin/wlr-randr\" --output %s --mode %dx%d@%.6fHz --scale %.2f\n",
+                        nbuf, w, h, hz, scale);
+                replaced = true;
+            } else {
+                fputs(line, out);
+            }
+        }
+        fclose(in);
+    }
+    fclose(out);
+    chmod(tmp, 0755);
+    rename(tmp, path);
+}
+
+/* ---- Wallpapers ---- */
+#define MAX_WALLS 32
+static char g_wall_paths[MAX_WALLS][256];
+static char g_wall_names[MAX_WALLS][96];
+static int g_wall_count = 0;
+static char g_wall_cur[256] = "";
+
+static void scan_wall_dir(const char *dir) {
+    DIR *d = opendir(dir);
+    if (!d) return;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL && g_wall_count < MAX_WALLS) {
+        if (de->d_name[0] == '.') continue;
+        const char *ext = strrchr(de->d_name, '.');
+        if (!ext) continue;
+        if (strcasecmp(ext, ".jpg") != 0 && strcasecmp(ext, ".jpeg") != 0 &&
+            strcasecmp(ext, ".png") != 0 && strcasecmp(ext, ".webp") != 0) continue;
+        snprintf(g_wall_paths[g_wall_count], 256, "%s/%s", dir, de->d_name);
+        snprintf(g_wall_names[g_wall_count], 96, "%s", de->d_name);
+        g_wall_count++;
+    }
+    closedir(d);
+}
+
+void sys_wall_scan(void) {
+    g_wall_count = 0;
+    g_wall_cur[0] = '\0';
+    const char *home = getenv("HOME");
+    if (home) {
+        char dir[256];
+        snprintf(dir, sizeof(dir), "%s/.local/share/wallpapers", home);
+        scan_wall_dir(dir);
+        snprintf(dir, sizeof(dir), "%s/Pictures/Wallpapers", home);
+        scan_wall_dir(dir);
+        /* Read current wallpaper from labwc/autostart */
+        char apath[256];
+        snprintf(apath, sizeof(apath), "%s/.config/labwc/autostart", home);
+        FILE *f = fopen(apath, "r");
+        if (f) {
+            char line[512];
+            while (fgets(line, sizeof(line), f)) {
+                char *p = strstr(line, "wallpaper=");
+                if (p) {
+                    p += 10;
+                    if (*p == '"') p++;
+                    char *e = strpbrk(p, "\"\r\n");
+                    if (e) *e = '\0';
+                    if (strncmp(p, "$HOME/", 6) == 0) snprintf(g_wall_cur, sizeof(g_wall_cur), "%s/%s", home, p + 6);
+                    else snprintf(g_wall_cur, sizeof(g_wall_cur), "%s", p);
+                    break;
+                }
+            }
+            fclose(f);
+        }
+    }
+    scan_wall_dir("/usr/share/backgrounds");
+}
+
+int32_t sys_wall_count(void) { return g_wall_count; }
+uint64_t sys_wall_name(int32_t i) { return (i >= 0 && i < g_wall_count) ? (uint64_t)(uintptr_t)g_wall_names[i] : 0; }
+uint64_t sys_wall_path(int32_t i) { return (i >= 0 && i < g_wall_count) ? (uint64_t)(uintptr_t)g_wall_paths[i] : 0; }
+uint64_t sys_wall_current(void) { return (uint64_t)(uintptr_t)g_wall_cur; }
+
+void sys_wall_apply(int32_t idx) {
+    if (idx < 0 || idx >= g_wall_count) return;
+    const char *wp = g_wall_paths[idx];
+    snprintf(g_wall_cur, sizeof(g_wall_cur), "%s", wp);
+    char cmd[360];
+    snprintf(cmd, sizeof(cmd), "pkill -x swaybg 2>/dev/null; swaybg -i '%s' -m fill &", wp);
+    spawn_sh(cmd);
+
+    const char *home = getenv("HOME");
+    if (!home) return;
+    char path[256], tmp[270];
+    snprintf(path, sizeof(path), "%s/.config/labwc/autostart", home);
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    FILE *in = fopen(path, "r");
+    FILE *out = fopen(tmp, "w");
+    if (!out) { if (in) fclose(in); return; }
+    if (in) {
+        char line[512];
+        while (fgets(line, sizeof(line), in)) {
+            if (strncmp(line, "wallpaper=", 10) == 0) {
+                fprintf(out, "wallpaper=\"%s\"\n", wp);
+            } else {
+                fputs(line, out);
+            }
+        }
+        fclose(in);
+    }
+    fclose(out);
+    chmod(tmp, 0755);
+    rename(tmp, path);
+}
+
+/* ---- Keyboard Shortcuts from labwc/rc.xml ---- */
+#define MAX_SHORTCUTS 40
+static char g_sc_keys[MAX_SHORTCUTS][48];
+static char g_sc_acts[MAX_SHORTCUTS][96];
+static int g_sc_count = 0;
+
+void sys_cfg_scan_shortcuts(void) {
+    g_sc_count = 0;
+    const char *home = getenv("HOME");
+    if (!home) return;
+    char path[256];
+    snprintf(path, sizeof(path), "%s/.config/labwc/rc.xml", home);
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+    char line[512];
+    while (fgets(line, sizeof(line), f) && g_sc_count < MAX_SHORTCUTS) {
+        char *kb = strstr(line, "<keybind key=\"");
+        if (!kb) continue;
+        kb += 14;
+        char *ke = strchr(kb, '"');
+        if (!ke) continue;
+        size_t kl = (size_t)(ke - kb);
+        if (kl >= 48) kl = 47;
+        memcpy(g_sc_keys[g_sc_count], kb, kl);
+        g_sc_keys[g_sc_count][kl] = '\0';
+
+        char *cmd = strstr(ke, "command=\"");
+        char *act = strstr(ke, "action name=\"");
+        if (cmd) {
+            cmd += 9;
+            char *ce = strchr(cmd, '"');
+            size_t cl = ce ? (size_t)(ce - cmd) : 0;
+            if (cl >= 96) cl = 95;
+            memcpy(g_sc_acts[g_sc_count], cmd, cl);
+            g_sc_acts[g_sc_count][cl] = '\0';
+        } else if (act) {
+            act += 13;
+            char *ae = strchr(act, '"');
+            size_t al = ae ? (size_t)(ae - act) : 0;
+            if (al >= 96) al = 95;
+            memcpy(g_sc_acts[g_sc_count], act, al);
+            g_sc_acts[g_sc_count][al] = '\0';
+        } else {
+            snprintf(g_sc_acts[g_sc_count], 96, "Action");
+        }
+        g_sc_count++;
+    }
+    fclose(f);
+}
+
+int32_t sys_cfg_shortcut_count(void) { return g_sc_count; }
+uint64_t sys_cfg_shortcut_key(int32_t i) { return (i >= 0 && i < g_sc_count) ? (uint64_t)(uintptr_t)g_sc_keys[i] : 0; }
+uint64_t sys_cfg_shortcut_action(int32_t i) { return (i >= 0 && i < g_sc_count) ? (uint64_t)(uintptr_t)g_sc_acts[i] : 0; }
