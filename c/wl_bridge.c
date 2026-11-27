@@ -826,7 +826,7 @@ bool wl_create_bar(int32_t height, int32_t edge_top) {
     s->height = height;
     s->wl_surf = wl_compositor_create_surface(g_compositor);
     s->layer_surf = zwlr_layer_shell_v1_get_layer_surface(
-        g_layer_shell, s->wl_surf, NULL, ZWLR_LAYER_SHELL_V1_LAYER_BOTTOM, "bar");
+        g_layer_shell, s->wl_surf, NULL, ZWLR_LAYER_SHELL_V1_LAYER_TOP, "bar");
     uint32_t anchor = ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT | ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT |
                       (edge_top ? ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP : ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM);
     zwlr_layer_surface_v1_set_anchor(s->layer_surf, anchor);
