@@ -245,9 +245,24 @@ pre code {
 /* Comparison Charts */
 .chart-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr));
   gap: 1rem;
   margin: 1.25rem 0 1.25rem;
+}
+
+.svg-card {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1rem 1.1rem;
+  margin: 1.1rem 0 1.25rem;
+  overflow-x: auto;
+}
+
+.svg-card svg {
+  display: block;
+  width: 100%;
+  height: auto;
 }
 
 .chart-card {
@@ -418,6 +433,33 @@ tr:last-child td {
 
 .tag-no {
   color: var(--fg-muted);
+}
+
+.pill {
+  display: inline-block;
+  padding: 0.1rem 0.45rem;
+  border-radius: 3px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.pill-yes {
+  background: rgba(163, 177, 138, 0.18);
+  color: var(--ok);
+  border: 1px solid rgba(163, 177, 138, 0.4);
+}
+
+.pill-warn {
+  background: rgba(216, 166, 87, 0.15);
+  color: var(--highlight);
+  border: 1px solid rgba(216, 166, 87, 0.35);
+}
+
+.pill-no {
+  background: var(--surface);
+  color: var(--fg-muted);
+  border: 1px solid var(--border);
 }
 
 .num {
