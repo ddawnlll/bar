@@ -114,6 +114,7 @@ typedef struct {
     shm_buf_t bufs[3];
     int cur_buf;
     int last_buf;
+    int32_t dirty_x0, dirty_y0, dirty_x1, dirty_y1;
 } ui_surface_t;
 
 /* ---- Foreign Toplevels ---- */
@@ -195,6 +196,7 @@ static int32_t g_output_w = 1920;
 static int32_t g_output_h = 1080;
 static int32_t g_extra_fd = -1;
 static int32_t g_extra_fd2 = -1;
+static int32_t g_extra_fd3 = -1;
 
 static ui_surface_t g_surfs[3];
 static int64_t g_next_timer_ms = 0;
@@ -761,21 +763,24 @@ static const struct xdg_toplevel_listener g_xdg_top_listener = {
 
 /* ---- FreeType2 Initialization ---- */
 static void init_fonts(void) {
-    if (FT_Init_FreeType(&g_ft) != 0) return;
+    FT_Init_FreeType(&g_ft);
+}
+
+static FT_Face load_face(int idx) {
+    if (!g_ft) return NULL;
     static const char *paths[4][3] = {
         { "/usr/share/fonts/TTF/IBMPlexSans-Regular.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/noto/NotoSans-Regular.ttf" },
         { "/usr/share/fonts/TTF/IBMPlexSans-Bold.ttf",    "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf", "/usr/share/fonts/noto/NotoSans-Bold.ttf" },
         { "/usr/share/fonts/TTF/IBMPlexMono-Regular.ttf", "/usr/share/fonts/TTF/DejaVuSansMono.ttf", "/usr/share/fonts/noto/NotoSansMono-Regular.ttf" },
         { "/usr/share/fonts/TTF/IBMPlexMono-Bold.ttf",    "/usr/share/fonts/TTF/DejaVuSansMono-Bold.ttf", "/usr/share/fonts/noto/NotoSansMono-Bold.ttf" },
     };
-    for (int i = 0; i < 4; i++) {
-        for (int j = 0; j < 3; j++) {
-            if (FT_New_Face(g_ft, paths[i][j], 0, &g_faces[i]) == 0) break;
-        }
+    for (int j = 0; j < 3; j++) {
+        if (FT_New_Face(g_ft, paths[idx][j], 0, &g_faces[idx]) == 0) return g_faces[idx];
     }
-    if (!g_faces[1]) g_faces[1] = g_faces[0];
-    if (!g_faces[2]) g_faces[2] = g_faces[0];
-    if (!g_faces[3]) g_faces[3] = g_faces[2];
+    if (idx == 1) return g_faces[0] ? g_faces[0] : load_face(0);
+    if (idx == 2) return g_faces[0] ? g_faces[0] : load_face(0);
+    if (idx == 3) return g_faces[2] ? g_faces[2] : load_face(2);
+    return NULL;
 }
 
 /* ---- Core Lifecycle ---- */
@@ -840,6 +845,7 @@ void wl_shutdown(void) {
 
 void wl_set_extra_fd(int32_t fd) { g_extra_fd = fd; }
 void wl_set_extra_fd2(int32_t fd) { g_extra_fd2 = fd; }
+void wl_set_extra_fd3(int32_t fd) { g_extra_fd3 = fd; }
 
 bool wl_create_bar(int32_t height, int32_t edge_top) {
     if (!g_layer_shell || !g_compositor) return false;
@@ -949,9 +955,10 @@ static bool pop_redraw(wl_event_t *ev) {
         if (!s->active || !s->configured || available_buffer(s) < 0) continue;
         if (!s->redraw_pending && (!s->title_redraw_pending ||
             monotonic_ms() < s->last_draw_ms + TITLE_REDRAW_INTERVAL_MS)) continue;
+        bool title_only = !s->redraw_pending && s->title_redraw_pending;
         s->redraw_pending = false;
         s->title_redraw_pending = false;
-        *ev = (wl_event_t){ .kind = EV_REDRAW, .surface = i };
+        *ev = (wl_event_t){ .kind = EV_REDRAW, .surface = i, .delta = title_only ? 1 : 0 };
         return true;
     }
     return false;
@@ -981,9 +988,9 @@ int32_t wl_poll_event(wl_event_t *ev, int32_t timeout_ms) {
     }
     wl_display_flush(g_display);
 
-    struct pollfd pfds[3];
+    struct pollfd pfds[4];
     int nfds = 1;
-    int idx_fd1 = -1, idx_fd2 = -1;
+    int idx_fd1 = -1, idx_fd2 = -1, idx_fd3 = -1;
     pfds[0].fd = wl_display_get_fd(g_display);
     pfds[0].events = POLLIN;
     pfds[0].revents = 0;
@@ -997,6 +1004,13 @@ int32_t wl_poll_event(wl_event_t *ev, int32_t timeout_ms) {
     if (g_extra_fd2 >= 0) {
         idx_fd2 = nfds;
         pfds[nfds].fd = g_extra_fd2;
+        pfds[nfds].events = POLLIN;
+        pfds[nfds].revents = 0;
+        nfds++;
+    }
+    if (g_extra_fd3 >= 0) {
+        idx_fd3 = nfds;
+        pfds[nfds].fd = g_extra_fd3;
         pfds[nfds].events = POLLIN;
         pfds[nfds].revents = 0;
         nfds++;
@@ -1029,6 +1043,10 @@ int32_t wl_poll_event(wl_event_t *ev, int32_t timeout_ms) {
     if (r > 0 && idx_fd2 >= 0 && (pfds[idx_fd2].revents & POLLIN)) {
         wl_event_t tev = { .kind = EV_TRAY, .surface = -1 };
         push_event(tev);
+    }
+    if (r > 0 && idx_fd3 >= 0 && (pfds[idx_fd3].revents & (POLLIN | POLLHUP | POLLERR))) {
+        wl_event_t aev = { .kind = EV_AUDIO, .surface = -1 };
+        push_event(aev);
     }
 
     if (g_sig_quit) { ev->kind = EV_CLOSE; ev->surface = -1; return 1; }
@@ -1071,7 +1089,7 @@ static inline void blend_px(int32_t x, int32_t y, uint8_t r, uint8_t g, uint8_t 
     *dst = (255u << 24) | (or_ << 16) | (og_ << 8) | ob_;
 }
 
-bool wl_begin_draw(int32_t surface) {
+bool wl_begin_draw_clip(int32_t surface, int32_t x, int32_t y, int32_t w, int32_t h) {
     if (surface < 0 || surface >= 3) return false;
     ui_surface_t *s = &g_surfs[surface];
     if (!s->active || !s->configured || s->width <= 0 || s->height <= 0) return false;
@@ -1089,30 +1107,54 @@ bool wl_begin_draw(int32_t surface) {
     g_pix = s->bufs[idx].pixels;
     g_dw = s->width;
     g_dh = s->height;
-    g_cx0 = 0; g_cy0 = 0; g_cx1 = g_dw; g_cy1 = g_dh;
+    int32_t cx0 = x < 0 ? 0 : x;
+    int32_t cy0 = y < 0 ? 0 : y;
+    int32_t cx1 = (x + w) > g_dw ? g_dw : (x + w);
+    int32_t cy1 = (y + h) > g_dh ? g_dh : (y + h);
+    if (cx0 > 0 || cy0 > 0 || cx1 < g_dw || cy1 < g_dh) {
+        if (s->last_buf >= 0 && s->bufs[s->last_buf].width == g_dw && s->bufs[s->last_buf].height == g_dh) {
+            memcpy(g_pix, s->bufs[s->last_buf].pixels, (size_t)g_dw * (size_t)g_dh * 4u);
+        } else {
+            cx0 = 0; cy0 = 0; cx1 = g_dw; cy1 = g_dh;
+        }
+    }
+    g_cx0 = cx0; g_cy0 = cy0; g_cx1 = cx1; g_cy1 = cy1;
+    s->dirty_x0 = cx0; s->dirty_y0 = cy0; s->dirty_x1 = cx1; s->dirty_y1 = cy1;
     return true;
+}
+
+bool wl_begin_draw(int32_t surface) {
+    if (surface < 0 || surface >= 3) return false;
+    return wl_begin_draw_clip(surface, 0, 0, g_surfs[surface].width, g_surfs[surface].height);
 }
 
 /* Compare against the last committed contents, not the reused buffer's old pixels. */
 static bool buffer_damage(const shm_buf_t *b, const shm_buf_t *prev,
+                          int32_t rx0, int32_t ry0, int32_t rx1, int32_t ry1,
                           int *x, int *y, int *w, int *h) {
     if (!prev || b->width != prev->width || b->height != prev->height) {
         *x = 0; *y = 0; *w = b->width; *h = b->height;
         return true;
     }
+    if (rx0 < 0) rx0 = 0;
+    if (ry0 < 0) ry0 = 0;
+    if (rx1 > b->width) rx1 = b->width;
+    if (ry1 > b->height) ry1 = b->height;
+    if (rx0 >= rx1 || ry0 >= ry1) return false;
     int left = b->width, right = -1, top = b->height, bottom = -1;
-    for (int row = 0; row < b->height; row++) {
+    size_t span = (size_t)(rx1 - rx0);
+    for (int row = ry0; row < ry1; row++) {
         size_t offset = (size_t)row * b->width;
-        const uint32_t *a = b->pixels + offset;
-        const uint32_t *p = prev->pixels + offset;
-        if (memcmp(a, p, (size_t)b->width * sizeof(*a)) == 0) continue;
+        const uint32_t *a = b->pixels + offset + rx0;
+        const uint32_t *p = prev->pixels + offset + rx0;
+        if (memcmp(a, p, span * sizeof(*a)) == 0) continue;
         if (top == b->height) top = row;
         bottom = row;
-        for (int col = 0; col < left; col++) {
-            if (a[col] != p[col]) { left = col; break; }
+        for (int col = rx0; col < left; col++) {
+            if (a[col - rx0] != p[col - rx0]) { left = col; break; }
         }
-        for (int col = b->width - 1; col > right; col--) {
-            if (a[col] != p[col]) { right = col; break; }
+        for (int col = rx1 - 1; col > right; col--) {
+            if (a[col - rx0] != p[col - rx0]) { right = col; break; }
         }
     }
     if (bottom < 0) return false;
@@ -1127,13 +1169,16 @@ void wl_end_draw(int32_t surface) {
     shm_buf_t *b = &s->bufs[s->cur_buf];
     const shm_buf_t *prev = s->last_buf < 0 ? NULL : &s->bufs[s->last_buf];
     int x, y, w, h;
-    if (!buffer_damage(b, prev, &x, &y, &w, &h)) return;
+    if (!buffer_damage(b, prev, s->dirty_x0, s->dirty_y0, s->dirty_x1, s->dirty_y1, &x, &y, &w, &h)) return;
     s->last_buf = s->cur_buf;
     b->busy = true;
     wl_surface_attach(s->wl_surf, b->buffer, 0, 0);
     wl_surface_damage_buffer(s->wl_surf, x, y, w, h);
     wl_surface_commit(s->wl_surf);
     wl_display_flush(g_display);
+    if (s->cur_buf != 2 && s->last_buf != 2 && s->bufs[2].buffer && !s->bufs[2].busy) {
+        shm_buf_destroy(&s->bufs[2]);
+    }
 }
 
 void wl_set_color(uint32_t rgba) {
@@ -1244,7 +1289,17 @@ static uint32_t utf8_next(const uint8_t *s, int64_t len, int64_t *pos) {
     return '?';
 }
 
-enum { GLYPH_SETS = 128, GLYPH_WAYS = 4, MAX_GLYPH_BYTES = 4096 };
+enum { GLYPH_SETS = 128, GLYPH_WAYS = 4, MAX_GLYPH_BYTES = 4096, TEXT_CACHE_SIZE = 64 };
+
+typedef struct {
+    uint64_t hash;
+    int32_t len, width;
+    FT_Face face;
+    int32_t size_pt;
+    char text[64];
+} text_cache_entry_t;
+
+static text_cache_entry_t g_text_cache[TEXT_CACHE_SIZE];
 
 typedef struct {
     const uint8_t *pixels;
@@ -1275,12 +1330,14 @@ static void clear_glyph_cache(void) {
     }
     memset(g_glyphs, 0, sizeof(g_glyphs));
     memset(g_glyph_victim, 0, sizeof(g_glyph_victim));
+    memset(g_text_cache, 0, sizeof(g_text_cache));
     g_sized_face = NULL;
 }
 
 static FT_Face select_face(int32_t mono, int32_t size_pt, bool bold) {
     int idx = (mono ? 2 : 0) + (bold ? 1 : 0);
     FT_Face f = g_faces[idx];
+    if (!f) f = load_face(idx);
     if (!f) return NULL;
     if (f != g_sized_face || size_pt != g_sized_pt) {
         if (FT_Set_Char_Size(f, 0, (FT_F26Dot6)size_pt * 64, 96, 96) != 0) return NULL;
@@ -1371,6 +1428,20 @@ static inline void blend_glyph_px(int32_t x, int32_t y, uint8_t r, uint8_t g, ui
 }
 
 static int32_t measure_text(FT_Face f, gs_str_t text) {
+    if (!f || text.len <= 0) return 0;
+    uint64_t h = 14695981039346656037ULL;
+    if (text.len <= 64) {
+        for (int64_t i = 0; i < text.len; i++) {
+            h ^= text.data[i];
+            h *= 1099511628211ULL;
+        }
+        h ^= (uint64_t)(uintptr_t)f ^ ((uint64_t)g_sized_pt << 32);
+        text_cache_entry_t *tc = &g_text_cache[h % TEXT_CACHE_SIZE];
+        if (tc->face == f && tc->size_pt == g_sized_pt && tc->hash == h &&
+            tc->len == (int32_t)text.len && memcmp(tc->text, text.data, (size_t)text.len) == 0) {
+            return tc->width;
+        }
+    }
     int64_t pen_266 = 0;
     int64_t pos = 0;
     FT_UInt prev_gid = 0;
@@ -1386,7 +1457,17 @@ static int32_t measure_text(FT_Face f, gs_str_t text) {
         pen_266 += glyph_advance(f, gid);
         prev_gid = gid;
     }
-    return (int32_t)((pen_266 + 32) >> 6);
+    int32_t w = (int32_t)((pen_266 + 32) >> 6);
+    if (text.len <= 64) {
+        text_cache_entry_t *tc = &g_text_cache[h % TEXT_CACHE_SIZE];
+        tc->hash = h;
+        tc->len = (int32_t)text.len;
+        tc->width = w;
+        tc->face = f;
+        tc->size_pt = g_sized_pt;
+        memcpy(tc->text, text.data, (size_t)text.len);
+    }
+    return w;
 }
 
 int32_t wl_measure_text(gs_str_t text, int32_t mono, int32_t size_pt, bool bold) {

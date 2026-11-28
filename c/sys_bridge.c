@@ -13,6 +13,9 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <arpa/inet.h>
 #include <time.h>
 #include <unistd.h>
 #include <dbus/dbus.h>
@@ -630,11 +633,261 @@ void sys_audio_refresh(void) {
 
 int32_t sys_audio_sink_vol(void) { return g_sink_vol; }
 
-bool sys_audio_poll_sink(void) {
-    int32_t old_vol = g_sink_vol;
-    bool old_muted = g_sink_muted;
-    parse_wpctl_vol("@DEFAULT_AUDIO_SINK@", &g_sink_vol, &g_sink_muted);
-    return g_sink_vol != old_vol || g_sink_muted != old_muted;
+/* ---- Zero-subprocess PulseAudio native socket audio monitor ---- */
+enum {
+    PA_CMD_REPLY = 2,
+    PA_CMD_AUTH = 8,
+    PA_CMD_SET_CLIENT_NAME = 9,
+    PA_CMD_SUBSCRIBE = 35,
+    PA_CMD_SUBSCRIBE_EVENT = 66,
+    PA_CMD_GET_SINK_INFO = 21,
+    PA_CMD_GET_SERVER_INFO = 20,
+};
+enum {
+    PA_TAG_STRING = 't', PA_TAG_STRING_NULL = 'N', PA_TAG_U32 = 'L',
+    PA_TAG_U8 = 'B', PA_TAG_U64 = 'R', PA_TAG_SAMPLE_SPEC = 'a',
+    PA_TAG_ARBITRARY = 'x', PA_TAG_BOOL_TRUE = '1', PA_TAG_BOOL_FALSE = '0',
+    PA_TAG_TIMEVAL = 'T', PA_TAG_USEC = 'U', PA_TAG_CHANNEL_MAP = 'm',
+    PA_TAG_CVOLUME = 'v', PA_TAG_PROPLIST = 'P', PA_TAG_VOLUME = 'V',
+};
+
+static int g_pa_fd = -1;
+static char g_pa_def_sink[256] = {0};
+static uint8_t g_pa_rx[16384];
+static size_t g_pa_rx_len = 0;
+
+static size_t pa_put_u32(uint8_t *b, uint32_t v) {
+    b[0] = PA_TAG_U32;
+    uint32_t n = htonl(v);
+    memcpy(b + 1, &n, 4);
+    return 5;
+}
+static size_t pa_put_str(uint8_t *b, const char *s) {
+    b[0] = PA_TAG_STRING;
+    size_t l = strlen(s) + 1;
+    memcpy(b + 1, s, l);
+    return 1 + l;
+}
+static size_t pa_put_arb(uint8_t *b, const void *d, uint32_t len) {
+    b[0] = PA_TAG_ARBITRARY;
+    uint32_t n = htonl(len);
+    memcpy(b + 1, &n, 4);
+    if (len) memcpy(b + 5, d, len);
+    return 5 + len;
+}
+static bool pa_send(int fd, const uint8_t *payload, uint32_t len) {
+    uint32_t hdr[5] = { htonl(len), htonl(0xffffffffu), 0, 0, 0 };
+    return write(fd, hdr, 20) == 20 && write(fd, payload, len) == (ssize_t)len;
+}
+static bool pa_read_exact(int fd, void *buf, size_t n) {
+    size_t got = 0;
+    while (got < n) {
+        ssize_t r = read(fd, (uint8_t *)buf + got, n - got);
+        if (r <= 0) return false;
+        got += (size_t)r;
+    }
+    return true;
+}
+static bool pa_read_u32(const uint8_t **p, const uint8_t *end, uint32_t *out) {
+    if (*p + 5 > end || **p != PA_TAG_U32) return false;
+    uint32_t n; memcpy(&n, *p + 1, 4); *out = ntohl(n); *p += 5; return true;
+}
+static bool pa_read_str(const uint8_t **p, const uint8_t *end, const char **out) {
+    if (*p >= end) return false;
+    if (**p == PA_TAG_STRING_NULL) { *out = ""; (*p)++; return true; }
+    if (**p != PA_TAG_STRING) return false;
+    (*p)++;
+    const uint8_t *z = memchr(*p, 0, (size_t)(end - *p));
+    if (!z) return false;
+    *out = (const char *)*p;
+    *p = z + 1;
+    return true;
+}
+static bool pa_skip(const uint8_t **p, const uint8_t *end) {
+    if (*p >= end) return false;
+    uint8_t t = *(*p)++;
+    switch (t) {
+        case PA_TAG_STRING: { const uint8_t *z = memchr(*p, 0, (size_t)(end - *p)); if (!z) return false; *p = z + 1; return true; }
+        case PA_TAG_STRING_NULL: case PA_TAG_BOOL_TRUE: case PA_TAG_BOOL_FALSE: return true;
+        case PA_TAG_U8: if (*p + 1 > end) return false; *p += 1; return true;
+        case PA_TAG_U32: case PA_TAG_VOLUME: if (*p + 4 > end) return false; *p += 4; return true;
+        case PA_TAG_U64: case PA_TAG_USEC: case PA_TAG_TIMEVAL: if (*p + 8 > end) return false; *p += 8; return true;
+        case PA_TAG_SAMPLE_SPEC: if (*p + 6 > end) return false; *p += 6; return true;
+        case PA_TAG_ARBITRARY: { if (*p + 4 > end) return false; uint32_t n; memcpy(&n, *p, 4); n = ntohl(n); *p += 4; if (*p + n > end) return false; *p += n; return true; }
+        case PA_TAG_CHANNEL_MAP: { if (*p + 1 > end) return false; uint8_t c = *(*p)++; if (*p + c > end) return false; *p += c; return true; }
+        case PA_TAG_CVOLUME: { if (*p + 1 > end) return false; uint8_t c = *(*p)++; if (*p + 4 * c > end) return false; *p += 4 * c; return true; }
+        case PA_TAG_PROPLIST: {
+            while (*p < end) {
+                if (**p == PA_TAG_STRING_NULL) { (*p)++; return true; }
+                if (!pa_skip(p, end) || !pa_skip(p, end) || !pa_skip(p, end)) return false;
+            }
+            return false;
+        }
+        default: return false;
+    }
+}
+static void pa_req_server_info(int fd) {
+    uint8_t buf[32]; size_t off = 0;
+    off += pa_put_u32(buf + off, PA_CMD_GET_SERVER_INFO);
+    off += pa_put_u32(buf + off, 3);
+    pa_send(fd, buf, (uint32_t)off);
+}
+static void pa_req_sink_info(int fd, const char *name) {
+    if (!name || !name[0]) return;
+    uint8_t buf[320]; size_t off = 0;
+    off += pa_put_u32(buf + off, PA_CMD_GET_SINK_INFO);
+    off += pa_put_u32(buf + off, 4);
+    off += pa_put_u32(buf + off, 0xffffffffu);
+    off += pa_put_str(buf + off, name);
+    pa_send(fd, buf, (uint32_t)off);
+}
+static bool pa_handle_packet(const uint8_t *pkt, size_t len) {
+    const uint8_t *p = pkt, *end = pkt + len;
+    uint32_t cmd = 0, tag = 0;
+    if (!pa_read_u32(&p, end, &cmd) || !pa_read_u32(&p, end, &tag)) return false;
+    if (cmd == PA_CMD_SUBSCRIBE_EVENT) {
+        uint32_t ev_type = 0;
+        if (!pa_read_u32(&p, end, &ev_type)) return false;
+        uint32_t facility = ev_type & 0x0fu;
+        if (facility == 7) pa_req_server_info(g_pa_fd);
+        else if (facility == 0 && g_pa_def_sink[0]) pa_req_sink_info(g_pa_fd, g_pa_def_sink);
+        return false;
+    }
+    if (cmd != PA_CMD_REPLY) return false;
+    if (tag == 3) {
+        const char *sink = "";
+        if (!pa_skip(&p, end) || !pa_skip(&p, end) || !pa_skip(&p, end) ||
+            !pa_skip(&p, end) || !pa_skip(&p, end) || !pa_read_str(&p, end, &sink)) return false;
+        if (sink[0]) {
+            snprintf(g_pa_def_sink, sizeof(g_pa_def_sink), "%s", sink);
+            pa_req_sink_info(g_pa_fd, g_pa_def_sink);
+        }
+        return false;
+    }
+    if (tag == 4) {
+        if (!pa_skip(&p, end) || !pa_skip(&p, end) || !pa_skip(&p, end) ||
+            !pa_skip(&p, end) || !pa_skip(&p, end) || !pa_skip(&p, end)) return false;
+        if (p >= end || *p != PA_TAG_CVOLUME) return false;
+        p++;
+        if (p >= end) return false;
+        uint8_t ch = *p++;
+        if (p + 4 * ch > end) return false;
+        uint64_t sum = 0;
+        for (uint8_t i = 0; i < ch; i++) {
+            uint32_t v; memcpy(&v, p, 4); p += 4; sum += ntohl(v);
+        }
+        int32_t new_vol = ch ? (int32_t)(((sum / ch) * 100u + 32768u) / 65536u) : g_sink_vol;
+        bool new_muted = g_sink_muted;
+        if (p < end && (*p == PA_TAG_BOOL_TRUE || *p == PA_TAG_BOOL_FALSE)) {
+            new_muted = (*p == PA_TAG_BOOL_TRUE);
+        }
+        bool changed = (new_vol != g_sink_vol || new_muted != g_sink_muted);
+        g_sink_vol = new_vol;
+        g_sink_muted = new_muted;
+        return changed;
+    }
+    return false;
+}
+
+int32_t sys_audio_init(void) {
+    const char *rt = getenv("XDG_RUNTIME_DIR");
+    if (!rt) return -1;
+    struct sockaddr_un sa = { .sun_family = AF_UNIX };
+    snprintf(sa.sun_path, sizeof(sa.sun_path), "%s/pulse/native", rt);
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -1;
+    if (connect(fd, (struct sockaddr *)&sa, sizeof(sa)) < 0) { close(fd); return -1; }
+
+    uint8_t cookie[256] = {0};
+    char cpath[256];
+    const char *home = getenv("HOME");
+    if (home) {
+        snprintf(cpath, sizeof(cpath), "%s/.config/pulse/cookie", home);
+        FILE *cf = fopen(cpath, "rb");
+        if (cf) { size_t r = fread(cookie, 1, 256, cf); (void)r; fclose(cf); }
+    }
+
+    uint8_t buf[512]; uint32_t hdr[5]; uint8_t rx[4096];
+    size_t off = 0;
+    off += pa_put_u32(buf + off, PA_CMD_AUTH);
+    off += pa_put_u32(buf + off, 0);
+    off += pa_put_u32(buf + off, 32);
+    off += pa_put_arb(buf + off, cookie, 256);
+    if (!pa_send(fd, buf, (uint32_t)off) || !pa_read_exact(fd, hdr, 20)) { close(fd); return -1; }
+    uint32_t plen = ntohl(hdr[0]);
+    if (plen > sizeof(rx) || !pa_read_exact(fd, rx, plen)) { close(fd); return -1; }
+    const uint8_t *p = rx, *end = rx + plen;
+    uint32_t cmd = 0;
+    if (!pa_read_u32(&p, end, &cmd) || cmd != PA_CMD_REPLY) { close(fd); return -1; }
+
+    off = 0;
+    off += pa_put_u32(buf + off, PA_CMD_SET_CLIENT_NAME);
+    off += pa_put_u32(buf + off, 1);
+    buf[off++] = PA_TAG_PROPLIST;
+    off += pa_put_str(buf + off, "application.name");
+    off += pa_put_u32(buf + off, 4);
+    off += pa_put_arb(buf + off, "bar", 4);
+    buf[off++] = PA_TAG_STRING_NULL;
+    if (!pa_send(fd, buf, (uint32_t)off) || !pa_read_exact(fd, hdr, 20)) { close(fd); return -1; }
+    plen = ntohl(hdr[0]);
+    if (plen > sizeof(rx) || !pa_read_exact(fd, rx, plen)) { close(fd); return -1; }
+
+    off = 0;
+    off += pa_put_u32(buf + off, PA_CMD_SUBSCRIBE);
+    off += pa_put_u32(buf + off, 2);
+    off += pa_put_u32(buf + off, 0x0081u); /* PA_SUBSCRIPTION_MASK_SINK | SERVER */
+    if (!pa_send(fd, buf, (uint32_t)off) || !pa_read_exact(fd, hdr, 20)) { close(fd); return -1; }
+    plen = ntohl(hdr[0]);
+    if (plen > sizeof(rx) || !pa_read_exact(fd, rx, plen)) { close(fd); return -1; }
+
+    g_pa_fd = fd;
+    g_pa_rx_len = 0;
+    g_pa_def_sink[0] = '\0';
+    pa_req_server_info(fd);
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags >= 0) fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    return fd;
+}
+
+void sys_audio_shutdown(void) {
+    if (g_pa_fd >= 0) { close(g_pa_fd); g_pa_fd = -1; }
+    g_pa_rx_len = 0;
+}
+
+int32_t sys_audio_fd(void) { return g_pa_fd; }
+
+bool sys_audio_dispatch(void) {
+    if (g_pa_fd < 0) return false;
+    bool changed = false;
+    for (;;) {
+        if (g_pa_rx_len < sizeof(g_pa_rx)) {
+            ssize_t r = read(g_pa_fd, g_pa_rx + g_pa_rx_len, sizeof(g_pa_rx) - g_pa_rx_len);
+            if (r > 0) g_pa_rx_len += (size_t)r;
+            else if (r == 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) {
+                sys_audio_shutdown();
+                break;
+            } else {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+    size_t pos = 0;
+    while (pos + 20 <= g_pa_rx_len) {
+        uint32_t plen_be;
+        memcpy(&plen_be, g_pa_rx + pos, 4);
+        uint32_t plen = ntohl(plen_be);
+        if (plen > sizeof(g_pa_rx) - 20) { sys_audio_shutdown(); return changed; }
+        if (pos + 20 + plen > g_pa_rx_len) break;
+        if (pa_handle_packet(g_pa_rx + pos + 20, plen)) changed = true;
+        pos += 20 + plen;
+    }
+    if (pos > 0) {
+        g_pa_rx_len -= pos;
+        if (g_pa_rx_len > 0) memmove(g_pa_rx, g_pa_rx + pos, g_pa_rx_len);
+    }
+    return changed;
 }
 bool sys_audio_sink_muted(void) { return g_sink_muted; }
 int32_t sys_audio_source_vol(void) { return g_source_vol; }
@@ -726,16 +979,26 @@ void sys_dbus_shutdown(void) {
     g_dbus_fd = -1;
 }
 
-bool sys_dbus_dispatch(void) {
-    if (!g_dbus) return false;
-    bool changed = false;
+int32_t sys_dbus_dispatch(void) {
+    if (!g_dbus) return 0;
+    int32_t mask = 0;
     dbus_connection_read_write(g_dbus, 0);
     DBusMessage *msg;
     while ((msg = dbus_connection_pop_message(g_dbus)) != NULL) {
-        if (dbus_message_get_type(msg) == DBUS_MESSAGE_TYPE_SIGNAL) changed = true;
+        if (dbus_message_get_type(msg) == DBUS_MESSAGE_TYPE_SIGNAL) {
+            const char *path = dbus_message_get_path(msg);
+            const char *iface = dbus_message_get_interface(msg);
+            if ((path && strstr(path, "NetworkManager")) || (iface && strstr(iface, "NetworkManager"))) {
+                mask |= 1;
+            } else if ((path && strstr(path, "bluez")) || (iface && strstr(iface, "bluez"))) {
+                mask |= 2;
+            } else {
+                mask |= 3;
+            }
+        }
         dbus_message_unref(msg);
     }
-    return changed;
+    return mask;
 }
 
 /* Helper: D-Bus Properties.Get */

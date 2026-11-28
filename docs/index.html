@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>bar - Native Wayland panel, activity monitor, and settings</title>
-  <meta name="description" content="A 333 KB single-binary Wayland panel, activity monitor, and settings utility written in Goose and C. Zero GTK, Cairo, or Pango.">
+  <meta name="description" content="A 233 KiB single-binary Wayland panel, activity monitor, and settings utility written in Goose and C. Zero GTK, Cairo, or Pango.">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -12,7 +12,7 @@
     <div class="title-row">
       <div class="brand">
         <h1>bar</h1>
-        <span class="badge">v0.1.2</span>
+        <span class="badge">v0.1.3</span>
       </div>
       <nav aria-label="Primary">
         <a href="#compare">Why bar</a>
@@ -26,7 +26,7 @@
     </div>
 
     <p class="hero-lead">
-      A native Wayland desktop bar, activity monitor, and settings utility in one <strong>333 KB</strong> binary.
+      A native Wayland desktop bar, activity monitor, and settings utility in one <strong>233 KiB</strong> binary.
     </p>
     <p class="hero-sub">
       Renders directly into Wayland shared-memory ARGB32 buffers with FreeType2 and a bounded glyph cache.
@@ -36,14 +36,14 @@
     <div class="cta-row">
       <a class="btn btn-primary" href="#install">Build &amp; Install</a>
       <a class="btn" href="#compare">See Benchmarks vs Other Bars</a>
-      <a class="btn" href="https://github.com/ddawnlll/bar/releases/tag/v0.1.2">Release v0.1.2</a>
+      <a class="btn" href="https://github.com/ddawnlll/bar/releases/tag/v0.1.3">Release v0.1.3</a>
     </div>
 
     <div class="kpi-grid">
       <div class="kpi-card">
-        <div class="kpi-val">2.8 MB</div>
+        <div class="kpi-val">2.64 MiB</div>
         <div class="kpi-label">Proportional Memory (PSS)</div>
-        <div class="kpi-sub">5.0x lighter than sfwbar (14.2 MB)</div>
+        <div class="kpi-sub">5.4x lighter than sfwbar (14.2 MB)</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-val">16</div>
@@ -51,12 +51,12 @@
         <div class="kpi-sub">vs 73 DSOs in GTK3-based bars</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-val">0.07%</div>
+        <div class="kpi-val">0.000%</div>
         <div class="kpi-label">Idle Desktop CPU</div>
-        <div class="kpi-sub">0.20–0.30% under rapid title churn</div>
+        <div class="kpi-sub">0.200% under 100 Hz title churn</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-val">333 KB</div>
+        <div class="kpi-val">233 KiB</div>
         <div class="kpi-label">All-in-One Binary</div>
         <div class="kpi-sub">Panel + Monitor + Settings + Tray</div>
       </div>
@@ -87,7 +87,7 @@
 
           <text x="16" y="24" fill="#f4eada" font-family="IBM Plex Sans, sans-serif" font-size="14" font-weight="600">Memory (MB) &amp; Shared Libraries (DSOs) — Lower is Better</text>
           <rect x="610" y="12" width="14" height="14" rx="2" fill="url(#grad-bar)"/>
-          <text x="630" y="24" fill="#f4eada" font-family="IBM Plex Mono, monospace" font-size="12">bar v0.1.2</text>
+          <text x="630" y="24" fill="#f4eada" font-family="IBM Plex Mono, monospace" font-size="12">bar v0.1.3</text>
           <rect x="728" y="12" width="14" height="14" rx="2" fill="#6b6255"/>
           <text x="748" y="24" fill="#a69d8f" font-family="IBM Plex Mono, monospace" font-size="12">sfwbar (GTK3)</text>
 
@@ -114,13 +114,13 @@
           <text x="147" y="262" text-anchor="middle" fill="#f4eada" font-family="IBM Plex Sans, sans-serif" font-size="12" font-weight="600">RSS</text>
           <text x="147" y="280" text-anchor="middle" fill="#a3b18a" font-family="IBM Plex Mono, monospace" font-size="11">4.4x smaller</text>
 
-          <!-- Group 2: PSS (2.8 vs 14.2 MB) -->
+          <!-- Group 2: PSS (2.64 vs 14.2 MB) -->
           <rect x="285" y="230" width="48" height="10" rx="2" fill="url(#grad-bar)"/>
-          <text x="309" y="223" text-anchor="middle" fill="#d8a657" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="700">2.8</text>
+          <text x="309" y="223" text-anchor="middle" fill="#d8a657" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="700">2.6</text>
           <rect x="341" y="189" width="48" height="51" rx="2" fill="#6b6255"/>
           <text x="365" y="182" text-anchor="middle" fill="#dcd7ba" font-family="IBM Plex Mono, monospace" font-size="11">14.2</text>
           <text x="337" y="262" text-anchor="middle" fill="#f4eada" font-family="IBM Plex Sans, sans-serif" font-size="12" font-weight="600">PSS</text>
-          <text x="337" y="280" text-anchor="middle" fill="#a3b18a" font-family="IBM Plex Mono, monospace" font-size="11">5.0x smaller</text>
+          <text x="337" y="280" text-anchor="middle" fill="#a3b18a" font-family="IBM Plex Mono, monospace" font-size="11">5.4x smaller</text>
 
           <!-- Group 3: Private Dirty (1.2 vs 7.9 MB) -->
           <rect x="475" y="235" width="48" height="5" rx="2" fill="url(#grad-bar)"/>
@@ -157,7 +157,7 @@
           <thead>
             <tr>
               <th>Metric (<code>smaps_rollup</code> / <code>ldd</code>)</th>
-              <th class="col-bar">bar v0.1.2</th>
+              <th class="col-bar">bar v0.1.3</th>
               <th>sfwbar (GTK3)</th>
               <th>Reduction</th>
             </tr>
@@ -165,15 +165,15 @@
           <tbody>
             <tr>
               <td>Proportional Set Size (PSS)</td>
-              <td class="col-bar num">2,918 kB (2.8 MB)</td>
+              <td class="col-bar num">2,702 kB (2.64 MiB)</td>
               <td class="num">14,568 kB (14.2 MB)</td>
-              <td class="num"><span class="pill pill-yes">5.0x smaller</span></td>
+              <td class="num"><span class="pill pill-yes">5.4x smaller</span></td>
             </tr>
             <tr>
               <td>Resident Set Size (RSS)</td>
-              <td class="col-bar num">10,452 kB (10.2 MB)</td>
+              <td class="col-bar num">10,160 kB (9.92 MiB)</td>
               <td class="num">45,708 kB (44.6 MB)</td>
-              <td class="num"><span class="pill pill-yes">4.4x smaller</span></td>
+              <td class="num"><span class="pill pill-yes">4.5x smaller</span></td>
             </tr>
             <tr>
               <td>Private Dirty Memory</td>
@@ -200,7 +200,7 @@
         <div class="svg-card" style="margin: 0;">
           <svg viewBox="0 0 430 250" role="img" aria-label="Column chart showing panel CPU dropping from 5.27% in v0.1.0 to 1.27% in v0.1.1, 0.25% in v0.1.2, and 0.07% idle">
             <text x="8" y="20" fill="#f4eada" font-family="IBM Plex Sans, sans-serif" font-size="13" font-weight="600">Live labwc Panel CPU (% of 1 Core)</text>
-            <text x="422" y="20" text-anchor="end" fill="#a3b18a" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="600">21x lower</text>
+            <text x="422" y="20" text-anchor="end" fill="#a3b18a" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="600">26x lower</text>
 
             <!-- Plot y=200 (0%) to y=50 (6%), 25 px/% -->
             <line x1="44" y1="200" x2="416" y2="200" stroke="#534b3d"/>
@@ -224,16 +224,16 @@
             <text x="190" y="220" text-anchor="middle" fill="#dcd7ba" font-family="IBM Plex Mono, monospace" font-size="11">v0.1.1</text>
             <text x="190" y="235" text-anchor="middle" fill="#a69d8f" font-family="IBM Plex Sans, sans-serif" font-size="10">Damage rect</text>
 
-            <!-- v0.1.2 churn: 0.25% -> h=6 -->
-            <rect x="256" y="194" width="52" height="6" rx="2" fill="#d8a657"/>
-            <text x="282" y="187" text-anchor="middle" fill="#d8a657" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="700">0.25%</text>
-            <text x="282" y="220" text-anchor="middle" fill="#f4eada" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="600">v0.1.2</text>
-            <text x="282" y="235" text-anchor="middle" fill="#a3b18a" font-family="IBM Plex Sans, sans-serif" font-size="10">Glyph cache</text>
+            <!-- v0.1.3 churn: 0.20% -> h=5 -->
+            <rect x="256" y="195" width="52" height="5" rx="2" fill="#d8a657"/>
+            <text x="282" y="187" text-anchor="middle" fill="#d8a657" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="700">0.20%</text>
+            <text x="282" y="220" text-anchor="middle" fill="#f4eada" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="600">v0.1.3</text>
+            <text x="282" y="235" text-anchor="middle" fill="#a3b18a" font-family="IBM Plex Sans, sans-serif" font-size="10">Dirty clip</text>
 
-            <!-- v0.1.2 idle: 0.07% -> h=3 -->
-            <rect x="348" y="197" width="52" height="3" rx="1" fill="#a3b18a"/>
-            <text x="374" y="187" text-anchor="middle" fill="#a3b18a" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="700">0.07%</text>
-            <text x="374" y="220" text-anchor="middle" fill="#f4eada" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="600">v0.1.2</text>
+            <!-- v0.1.3 idle: 0.00% -> h=2 -->
+            <rect x="348" y="198" width="52" height="2" rx="1" fill="#a3b18a"/>
+            <text x="374" y="187" text-anchor="middle" fill="#a3b18a" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="700">0.00%</text>
+            <text x="374" y="220" text-anchor="middle" fill="#f4eada" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="600">v0.1.3</text>
             <text x="374" y="235" text-anchor="middle" fill="#a3b18a" font-family="IBM Plex Sans, sans-serif" font-size="10">Desktop idle</text>
           </svg>
         </div>
@@ -249,9 +249,9 @@
             <rect x="92" y="64" width="250" height="16" rx="2" fill="#6b6255"/>
             <text x="350" y="76" fill="#dcd7ba" font-family="IBM Plex Mono, monospace" font-size="11">1.797 s</text>
 
-            <text x="8" y="102" fill="#f4eada" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="600">v0.1.2 Cache</text>
-            <rect x="92" y="90" width="19" height="16" rx="2" fill="#d8a657"/>
-            <text x="119" y="102" fill="#d8a657" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="700">0.133 s (13.5x faster)</text>
+            <text x="8" y="102" fill="#f4eada" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="600">v0.1.3 Cache</text>
+            <rect x="92" y="90" width="18" height="16" rx="2" fill="#d8a657"/>
+            <text x="118" y="102" fill="#d8a657" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="700">0.127 s (14.1x faster)</text>
 
             <line x1="8" y1="124" x2="422" y2="124" stroke="#3e3a35"/>
 
@@ -261,7 +261,7 @@
             <rect x="92" y="160" width="236" height="16" rx="2" fill="#6b6255"/>
             <text x="336" y="172" fill="#dcd7ba" font-family="IBM Plex Mono, monospace" font-size="11">1,200,750</text>
 
-            <text x="8" y="198" fill="#f4eada" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="600">v0.1.2 Cache</text>
+            <text x="8" y="198" fill="#f4eada" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="600">v0.1.3 Cache</text>
             <rect x="92" y="186" width="3" height="16" rx="1" fill="#a3b18a"/>
             <text x="103" y="198" fill="#a3b18a" font-family="IBM Plex Mono, monospace" font-size="11" font-weight="700">337 loads</text>
 
@@ -448,8 +448,7 @@ sudo pacman -S wayland freetype2 libpng libxkbcommon dbus
 # Clone, build, and install
 git clone https://github.com/ddawnlll/bar.git
 cd bar
-goose build bar.goose
-install -Dm755 bar ~/.local/bin/bar</code></pre>
+make install   # builds stripped release binary (233 KiB) to ~/.local/bin/bar</code></pre>
       <p class="note">
         Optional runtime tools used by specific controls: <code>wpctl</code> (audio), <code>nmcli</code> (Wi-Fi),
         <code>bluetoothctl</code> (Bluetooth), <code>swaylock</code> (lock), <code>swaybg</code> (wallpaper), and <code>wlr-randr</code> (startup display mode).
@@ -474,25 +473,25 @@ install -Dm755 bar ~/.local/bin/bar</code></pre>
           <tbody>
             <tr>
               <td>Executable size (shared binary)</td>
-              <td class="num">333 KB</td>
-              <td class="num">333 KB</td>
-              <td class="num">333 KB</td>
+              <td class="num">233 KiB</td>
+              <td class="num">233 KiB</td>
+              <td class="num">233 KiB</td>
             </tr>
             <tr>
               <td>RSS (<code>smaps_rollup</code>)</td>
-              <td class="num">10.2 MB</td>
+              <td class="num">9.92 MiB</td>
               <td class="num">10.8 MB</td>
               <td class="num">12.1 MB</td>
             </tr>
             <tr>
               <td>PSS (<code>smaps_rollup</code>)</td>
-              <td class="num">2.8 MB</td>
+              <td class="num">2.64 MiB</td>
               <td class="num">2.7 MB</td>
               <td class="num">3.3 MB</td>
             </tr>
             <tr>
               <td>Private dirty memory</td>
-              <td class="num">1.2 MB</td>
+              <td class="num">1.56 MiB</td>
               <td class="num">1.1 MB</td>
               <td class="num">1.1 MB</td>
             </tr>
@@ -504,7 +503,7 @@ install -Dm755 bar ~/.local/bin/bar</code></pre>
             </tr>
             <tr>
               <td>Idle CPU over 15 s (<code>/proc/$PID/stat</code>)</td>
-              <td class="num">0.07%</td>
+              <td class="num">0.000%</td>
               <td class="num">-</td>
               <td class="num">-</td>
             </tr>
@@ -544,6 +543,16 @@ bar --version  # Print version</code></pre>
         Tagged releases and source archives are published on
         <a href="https://github.com/ddawnlll/bar/releases">GitHub Releases</a>.
       </p>
+
+      <div class="release-card">
+        <h3>v0.1.3</h3>
+        <ul>
+          <li><strong>Zero-subprocess audio monitor:</strong> replaced 5-second <code>wpctl</code> polling with a native PipeWire/PulseAudio Unix-socket monitor (<code>EV_AUDIO</code>), dropping idle wakeups by 43% (23 to 13 over 15 s) and child process CPU to 0.</li>
+          <li><strong>Granular D-Bus dispatch:</strong> <code>sys_dbus_dispatch()</code> returns a NetworkManager/BlueZ bitmask so only the changed subsystem refreshes.</li>
+          <li><strong>Dirty-region rasterization &amp; caches:</strong> added clipped taskbar-only redraws (<code>wl_begin_draw_clip</code>), a 64-entry text measurement cache, lazy FreeType face loading, and adaptive 3rd-buffer SHM cleanup (lowering 100 Hz title-churn CPU by 40% vs v0.1.2 to <code>0.200%</code> and idle CPU to <code>0.000%</code>).</li>
+          <li><strong>Release build optimization:</strong> added <code>Makefile</code> <code>release</code> target (<code>-Os</code>, <code>--gc-sections</code>, unwind table strip, <code>-s</code>), reducing the binary from 340,320 B to 238,480 B (233 KiB).</li>
+        </ul>
+      </div>
 
       <div class="release-card">
         <h3>v0.1.2</h3>
