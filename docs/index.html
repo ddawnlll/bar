@@ -4,30 +4,318 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>bar - Native Wayland panel, activity monitor, and settings</title>
-  <meta name="description" content="A single-binary Wayland panel, activity monitor, and settings utility written in Goose and C for wlroots compositors.">
+  <meta name="description" content="A 333 KB single-binary Wayland panel, activity monitor, and settings utility written in Goose and C. Zero GTK, Cairo, or Pango.">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <header>
     <div class="title-row">
-      <h1>bar</h1>
+      <div class="brand">
+        <h1>bar</h1>
+        <span class="badge">v0.1.2</span>
+      </div>
       <nav aria-label="Primary">
+        <a href="#compare">Why bar</a>
         <a href="#screenshots">Screenshots</a>
         <a href="#features">Features</a>
         <a href="#install">Install</a>
         <a href="#benchmarks">Benchmarks</a>
-        <a href="#docs">Usage</a>
         <a href="#releases">Releases</a>
         <a href="https://github.com/ddawnlll/bar">Source</a>
       </nav>
     </div>
-    <p class="lead">
-      A native Wayland desktop panel, activity monitor, and settings utility in one 328 KB binary.
-      Written in Goose and C over <code>wayland-client</code>, <code>freetype2</code>, <code>libpng</code>, <code>xkbcommon</code>, and <code>libdbus-1</code>.
+
+    <p class="hero-lead">
+      A native Wayland desktop bar, activity monitor, and settings utility in one <strong>333 KB</strong> binary.
     </p>
+    <p class="hero-sub">
+      Renders directly into Wayland shared-memory ARGB32 buffers with FreeType2 and a bounded glyph cache.
+      Zero GTK, zero Cairo, zero Pango, zero Electron, and zero JSON/CSS config boilerplate.
+    </p>
+
+    <div class="cta-row">
+      <a class="btn btn-primary" href="#install">Build &amp; Install</a>
+      <a class="btn" href="#compare">See Benchmarks vs Other Bars</a>
+      <a class="btn" href="https://github.com/ddawnlll/bar/releases/tag/v0.1.2">Release v0.1.2</a>
+    </div>
+
+    <div class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-val">2.8 MB</div>
+        <div class="kpi-label">Proportional Memory (PSS)</div>
+        <div class="kpi-sub">5.0x lighter than sfwbar (14.2 MB)</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val">16</div>
+        <div class="kpi-label">Linked Shared Libraries</div>
+        <div class="kpi-sub">vs 73 DSOs in GTK3-based bars</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val">0.07%</div>
+        <div class="kpi-label">Idle Desktop CPU</div>
+        <div class="kpi-sub">0.20–0.30% under rapid title churn</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val">333 KB</div>
+        <div class="kpi-label">All-in-One Binary</div>
+        <div class="kpi-sub">Panel + Monitor + Settings + Tray</div>
+      </div>
+    </div>
   </header>
 
   <main>
+    <section id="compare">
+      <h2>Why Choose bar Over Other Wayland Bars</h2>
+      <p>
+        Most Wayland panels pull in full desktop toolkits (GTK3/GTK4, Cairo, Pango, HarfBuzz, GLib) or embed JavaScript/CSS engines just to draw a 34 px strip.
+        <code>bar</code> skips the toolkit stack completely and talks directly to Wayland, FreeType2, and D-Bus.
+      </p>
+
+      <h3>Measured Footprint: bar v0.1.2 vs sfwbar</h3>
+      <p class="note">
+        Measured live on the same CachyOS / labwc desktop using <code>/proc/$PID/smaps_rollup</code> and <code>ldd</code>.
+      </p>
+
+      <div class="chart-grid">
+        <div class="chart-card">
+          <div class="chart-head">
+            <span class="chart-title">Proportional Set Size (PSS)</span>
+            <span class="chart-win">5.0x smaller</span>
+          </div>
+          <div class="bar-row">
+            <div class="bar-meta"><span>bar v0.1.2</span><span class="num">2,918 kB (2.8 MB)</span></div>
+            <div class="bar-track"><div class="bar-fill is-bar" style="width: 20%;"></div></div>
+          </div>
+          <div class="bar-row">
+            <div class="bar-meta"><span>sfwbar (GTK3)</span><span class="num">14,568 kB (14.2 MB)</span></div>
+            <div class="bar-track"><div class="bar-fill is-other" style="width: 100%;"></div></div>
+          </div>
+        </div>
+
+        <div class="chart-card">
+          <div class="chart-head">
+            <span class="chart-title">Resident Memory (RSS)</span>
+            <span class="chart-win">4.4x smaller</span>
+          </div>
+          <div class="bar-row">
+            <div class="bar-meta"><span>bar v0.1.2</span><span class="num">10,452 kB (10.2 MB)</span></div>
+            <div class="bar-track"><div class="bar-fill is-bar" style="width: 23%;"></div></div>
+          </div>
+          <div class="bar-row">
+            <div class="bar-meta"><span>sfwbar (GTK3)</span><span class="num">45,708 kB (44.6 MB)</span></div>
+            <div class="bar-track"><div class="bar-fill is-other" style="width: 100%;"></div></div>
+          </div>
+        </div>
+
+        <div class="chart-card">
+          <div class="chart-head">
+            <span class="chart-title">Private Dirty RAM</span>
+            <span class="chart-win">6.5x less</span>
+          </div>
+          <div class="bar-row">
+            <div class="bar-meta"><span>bar v0.1.2</span><span class="num">1,244 kB (1.2 MB)</span></div>
+            <div class="bar-track"><div class="bar-fill is-bar" style="width: 15%;"></div></div>
+          </div>
+          <div class="bar-row">
+            <div class="bar-meta"><span>sfwbar (GTK3)</span><span class="num">8,132 kB (7.9 MB)</span></div>
+            <div class="bar-track"><div class="bar-fill is-other" style="width: 100%;"></div></div>
+          </div>
+        </div>
+
+        <div class="chart-card">
+          <div class="chart-head">
+            <span class="chart-title">Linked Shared Libraries (ldd)</span>
+            <span class="chart-win">4.6x fewer</span>
+          </div>
+          <div class="bar-row">
+            <div class="bar-meta"><span>bar v0.1.2</span><span class="num">16 DSOs</span></div>
+            <div class="bar-track"><div class="bar-fill is-bar" style="width: 22%;"></div></div>
+          </div>
+          <div class="bar-row">
+            <div class="bar-meta"><span>sfwbar (GTK3)</span><span class="num">73 DSOs</span></div>
+            <div class="bar-track"><div class="bar-fill is-other" style="width: 100%;"></div></div>
+          </div>
+        </div>
+      </div>
+
+      <h3>CPU Under Rapid Window-Title Churn (labwc)</h3>
+      <p class="note">
+        Stress-tested with a terminal updating its window title continuously at 100 Hz while measuring process ticks in <code>/proc/$PID/stat</code>.
+      </p>
+
+      <div class="chart-grid">
+        <div class="chart-card">
+          <div class="chart-head">
+            <span class="chart-title">bar Rendering Optimization Progress</span>
+            <span class="chart-win">~21x lower CPU</span>
+          </div>
+          <div class="bar-row">
+            <div class="bar-meta"><span>v0.1.0 (full repaint per event)</span><span class="num">5.27% core</span></div>
+            <div class="bar-track"><div class="bar-fill is-warn" style="width: 100%;"></div></div>
+          </div>
+          <div class="bar-row">
+            <div class="bar-meta"><span>v0.1.1 (damage rects + 20 Hz title cap)</span><span class="num">1.27% core</span></div>
+            <div class="bar-track"><div class="bar-fill is-other" style="width: 24%;"></div></div>
+          </div>
+          <div class="bar-row">
+            <div class="bar-meta"><span>v0.1.2 (glyph bitmap &amp; metrics cache)</span><span class="num">0.25% core</span></div>
+            <div class="bar-track"><div class="bar-fill is-bar" style="width: 5%;"></div></div>
+          </div>
+          <div class="bar-row">
+            <div class="bar-meta"><span>v0.1.2 (normal desktop idle)</span><span class="num">0.07% core</span></div>
+            <div class="bar-track"><div class="bar-fill is-bar" style="width: 1.5%;"></div></div>
+          </div>
+        </div>
+
+        <div class="chart-card">
+          <div class="chart-head">
+            <span class="chart-title">Offscreen 3,000-Frame Text Rasterization</span>
+            <span class="chart-win">93% less CPU</span>
+          </div>
+          <div class="bar-row">
+            <div class="bar-meta"><span>Uncached FreeType (1,200,750 glyph loads)</span><span class="num">1.797 s CPU</span></div>
+            <div class="bar-track"><div class="bar-fill is-other" style="width: 100%;"></div></div>
+          </div>
+          <div class="bar-row">
+            <div class="bar-meta"><span>v0.1.2 Glyph Cache (337 glyph loads)</span><span class="num">0.133 s CPU</span></div>
+            <div class="bar-track"><div class="bar-fill is-bar" style="width: 7.4%;"></div></div>
+          </div>
+          <p class="note" style="margin-top: 0.75rem; margin-bottom: 0;">
+            Verified with <code>tests/bench_text.c</code>: identical pixel checksum (<code>c5b0ad06d68f738e</code>) with 3,563x fewer FreeType glyph loads.
+          </p>
+        </div>
+      </div>
+
+      <h3>Rendering Pipeline Architecture</h3>
+      <div class="arch-box">
+        <svg viewBox="0 0 880 210" role="img" aria-label="Architecture comparison between GTK/Cairo/Pango bars and bar">
+          <defs>
+            <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#a69d8f"/>
+            </marker>
+            <marker id="arrow-gold" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#d8a657"/>
+            </marker>
+          </defs>
+
+          <!-- Typical GTK/Cairo/Pango Bar -->
+          <text x="16" y="26" fill="#a69d8f" font-family="IBM Plex Mono, monospace" font-size="13" font-weight="600">TYPICAL GTK / CAIRO / PANGO BARS (Waybar, sfwbar, Eww)</text>
+          <rect x="16" y="42" width="130" height="44" rx="4" fill="#262320" stroke="#534b3d"/>
+          <text x="81" y="68" text-anchor="middle" fill="#dcd7ba" font-family="IBM Plex Sans, sans-serif" font-size="12">Events / CSS</text>
+
+          <line x1="146" y1="64" x2="176" y2="64" stroke="#a69d8f" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+          <rect x="180" y="42" width="145" height="44" rx="4" fill="#262320" stroke="#534b3d"/>
+          <text x="252" y="68" text-anchor="middle" fill="#dcd7ba" font-family="IBM Plex Sans, sans-serif" font-size="12">GTK Widget Tree</text>
+
+          <line x1="325" y1="64" x2="355" y2="64" stroke="#a69d8f" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+          <rect x="359" y="42" width="155" height="44" rx="4" fill="#262320" stroke="#534b3d"/>
+          <text x="436" y="68" text-anchor="middle" fill="#dcd7ba" font-family="IBM Plex Sans, sans-serif" font-size="12">Pango + HarfBuzz</text>
+
+          <line x1="514" y1="64" x2="544" y2="64" stroke="#a69d8f" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+          <rect x="548" y="42" width="145" height="44" rx="4" fill="#262320" stroke="#534b3d"/>
+          <text x="620" y="68" text-anchor="middle" fill="#dcd7ba" font-family="IBM Plex Sans, sans-serif" font-size="12">Cairo Surface</text>
+
+          <line x1="693" y1="64" x2="723" y2="64" stroke="#a69d8f" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+          <rect x="727" y="42" width="135" height="44" rx="4" fill="#262320" stroke="#534b3d"/>
+          <text x="794" y="68" text-anchor="middle" fill="#a69d8f" font-family="IBM Plex Sans, sans-serif" font-size="12">Wayland Commit</text>
+
+          <!-- bar Pipeline -->
+          <text x="16" y="128" fill="#d8a657" font-family="IBM Plex Mono, monospace" font-size="13" font-weight="600">bar (Direct Wayland SHM + Glyph Cache + Minimal Damage)</text>
+          <rect x="16" y="144" width="175" height="48" rx="4" fill="#3e3a35" stroke="#d8a657"/>
+          <text x="103" y="165" text-anchor="middle" fill="#f4eada" font-family="IBM Plex Sans, sans-serif" font-size="12" font-weight="600">Coalesced poll() Loop</text>
+          <text x="103" y="181" text-anchor="middle" fill="#a3b18a" font-family="IBM Plex Mono, monospace" font-size="10">Wayland + D-Bus + 5s Timer</text>
+
+          <line x1="191" y1="168" x2="231" y2="168" stroke="#d8a657" stroke-width="1.8" marker-end="url(#arrow-gold)"/>
+
+          <rect x="235" y="144" width="205" height="48" rx="4" fill="#3e3a35" stroke="#d8a657"/>
+          <text x="337" y="165" text-anchor="middle" fill="#f4eada" font-family="IBM Plex Sans, sans-serif" font-size="12" font-weight="600">ARGB32 + Glyph Cache</text>
+          <text x="337" y="181" text-anchor="middle" fill="#a3b18a" font-family="IBM Plex Mono, monospace" font-size="10">FreeType2 bitmaps cached</text>
+
+          <line x1="440" y1="168" x2="480" y2="168" stroke="#d8a657" stroke-width="1.8" marker-end="url(#arrow-gold)"/>
+
+          <rect x="484" y="144" width="185" height="48" rx="4" fill="#3e3a35" stroke="#d8a657"/>
+          <text x="576" y="165" text-anchor="middle" fill="#f4eada" font-family="IBM Plex Sans, sans-serif" font-size="12" font-weight="600">Pixel Diff / Skip</text>
+          <text x="576" y="181" text-anchor="middle" fill="#a3b18a" font-family="IBM Plex Mono, monospace" font-size="10">Exact changed bounding box</text>
+
+          <line x1="669" y1="168" x2="709" y2="168" stroke="#d8a657" stroke-width="1.8" marker-end="url(#arrow-gold)"/>
+
+          <rect x="713" y="144" width="149" height="48" rx="4" fill="#3e3a35" stroke="#a3b18a"/>
+          <text x="787" y="165" text-anchor="middle" fill="#f4eada" font-family="IBM Plex Sans, sans-serif" font-size="12" font-weight="600">Wayland SHM</text>
+          <text x="787" y="181" text-anchor="middle" fill="#a3b18a" font-family="IBM Plex Mono, monospace" font-size="10">Zero-copy triple buffer</text>
+        </svg>
+      </div>
+
+      <h3>Feature &amp; Stack Comparison</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Capability</th>
+              <th class="col-bar">bar</th>
+              <th>Waybar</th>
+              <th>sfwbar</th>
+              <th>Eww / AGS</th>
+              <th>Yambar</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Renderer / Toolkit</td>
+              <td class="col-bar">Direct SHM + FreeType2</td>
+              <td>GTK3 + Cairo + Pango</td>
+              <td>GTK3 + Cairo + Pango</td>
+              <td>GTK3/4 + Rust or JS</td>
+              <td>Wayland SHM + fcft</td>
+            </tr>
+            <tr>
+              <td>App Launcher + Icons</td>
+              <td class="col-bar"><span class="tag-yes">Built-in</span></td>
+              <td><span class="tag-no">External (wofi/fuzzel)</span></td>
+              <td><span class="tag-no">External</span></td>
+              <td>Custom widget code</td>
+              <td><span class="tag-no">No</span></td>
+            </tr>
+            <tr>
+              <td>SNI System Tray + DBusMenu</td>
+              <td class="col-bar"><span class="tag-yes">Native</span></td>
+              <td><span class="tag-yes">GTK StatusNotifier</span></td>
+              <td><span class="tag-yes">GTK StatusNotifier</span></td>
+              <td>Manual / JS service</td>
+              <td><span class="tag-no">No</span></td>
+            </tr>
+            <tr>
+              <td>Audio, Wi-Fi, BT, Cal Popups</td>
+              <td class="col-bar"><span class="tag-yes">All built-in</span></td>
+              <td><span class="tag-no">External scripts/apps</span></td>
+              <td>User-defined widgets</td>
+              <td>User-defined widgets</td>
+              <td><span class="tag-no">No</span></td>
+            </tr>
+            <tr>
+              <td>Built-in Activity Monitor</td>
+              <td class="col-bar"><span class="tag-yes">bar monitor</span></td>
+              <td><span class="tag-no">No</span></td>
+              <td><span class="tag-no">No</span></td>
+              <td><span class="tag-no">No</span></td>
+              <td><span class="tag-no">No</span></td>
+            </tr>
+            <tr>
+              <td>Built-in Settings &amp; Theme GUI</td>
+              <td class="col-bar"><span class="tag-yes">bar settings</span></td>
+              <td><span class="tag-no">JSON + CSS files</span></td>
+              <td><span class="tag-no">Widget DSL + CSS</span></td>
+              <td><span class="tag-no">Yuck/JS + SCSS</span></td>
+              <td><span class="tag-no">YAML file</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
     <section id="screenshots">
       <h2>Screenshots</h2>
       <figure>
@@ -38,7 +326,7 @@
       <div class="shots-pair">
         <figure>
           <img src="img/monitor.png" alt="Activity Monitor window displaying CPU and memory graphs, swap, disk and network throughput, search box, Terminate and Kill buttons, and a process table." width="762" height="604">
-          <figcaption><code>bar monitor</code> reading live metrics from <code>/proc</code>. No polling occurs when the window is closed.</figcaption>
+          <figcaption><code>bar monitor</code> reading live metrics from <code>/proc</code>. Zero polling occurs when closed.</figcaption>
         </figure>
         <figure>
           <img src="img/settings.png" alt="Settings window with Display, Audio, Network and BT, Input, Appearance, and Power tabs, showing DP-1 resolution and refresh rate selection." width="722" height="564">
@@ -49,12 +337,8 @@
 
     <section id="features">
       <h2>Implemented Features</h2>
-      <p>
-        <code>bar</code> renders directly into triple-buffered Wayland shared-memory ARGB32 surfaces using FreeType2.
-        It does not depend on GTK, Qt, Cairo, or Pango.
-      </p>
       <ul>
-        <li><strong>Panel (<code>bar</code>, <code>bar --top</code>):</strong> searchable <code>.desktop</code> launcher with app icons, <code>ext-workspace-v1</code> workspaces, <code>wlr-foreign-toplevel-management</code> taskbar with app icons, built-in <code>StatusNotifierWatcher</code> system tray with SNI icons and native <code>com.canonical.dbusmenu</code> popups, PipeWire/WirePlumber volume popup, NetworkManager and BlueZ popup, battery status, monthly calendar, and <code>login1</code> power menu.</li>
+        <li><strong>Panel (<code>bar</code>, <code>bar --top</code>):</strong> searchable <code>.desktop</code> launcher with app icons, <code>ext-workspace-v1</code> workspaces, <code>wlr-foreign-toplevel-management</code> taskbar with app icons, built-in <code>StatusNotifierWatcher</code> system tray with SNI icons and native <code>com.canonical.dbusmenu</code> popups, PipeWire/WirePlumber volume popup with 5-second sink polling, NetworkManager and BlueZ popup, battery status, monthly calendar, and <code>login1</code> power menu.</li>
         <li><strong>Activity Monitor (<code>bar monitor</code>):</strong> live CPU and memory graphs, swap, disk and network IO rates, filterable and sortable process table, and <code>SIGTERM</code> / <code>SIGKILL</code> actions.</li>
         <li><strong>Settings (<code>bar settings</code>):</strong> Display modes and scaling, Audio devices and levels, Network and Bluetooth, Input and keyboard shortcuts, Appearance (icons, bar position, height, font size, <code>swaybg</code> wallpaper), Themes (8 pre-defined palettes plus a custom <code>~/.config/bar/themes/</code> editor), and Power actions.</li>
       </ul>
@@ -106,25 +390,25 @@ install -Dm755 bar ~/.local/bin/bar</code></pre>
           <tbody>
             <tr>
               <td>Executable size (shared binary)</td>
-              <td class="num">296 KB</td>
-              <td class="num">296 KB</td>
-              <td class="num">296 KB</td>
+              <td class="num">333 KB</td>
+              <td class="num">333 KB</td>
+              <td class="num">333 KB</td>
             </tr>
             <tr>
               <td>RSS (<code>smaps_rollup</code>)</td>
-              <td class="num">10.3 MB</td>
+              <td class="num">10.2 MB</td>
               <td class="num">10.8 MB</td>
               <td class="num">12.1 MB</td>
             </tr>
             <tr>
               <td>PSS (<code>smaps_rollup</code>)</td>
-              <td class="num">2.6 MB</td>
+              <td class="num">2.8 MB</td>
               <td class="num">2.7 MB</td>
               <td class="num">3.3 MB</td>
             </tr>
             <tr>
               <td>Private dirty memory</td>
-              <td class="num">1.4 MB</td>
+              <td class="num">1.2 MB</td>
               <td class="num">1.1 MB</td>
               <td class="num">1.1 MB</td>
             </tr>
@@ -135,8 +419,8 @@ install -Dm755 bar ~/.local/bin/bar</code></pre>
               <td class="num">-</td>
             </tr>
             <tr>
-              <td>Idle CPU over 10 s (<code>/proc/stat</code>)</td>
-              <td class="num">0.1%</td>
+              <td>Idle CPU over 15 s (<code>/proc/$PID/stat</code>)</td>
+              <td class="num">0.07%</td>
               <td class="num">-</td>
               <td class="num">-</td>
             </tr>
@@ -145,7 +429,7 @@ install -Dm755 bar ~/.local/bin/bar</code></pre>
       </div>
       <p class="note">
         The panel sleeps in a single <code>poll()</code> loop over the Wayland, System D-Bus, and Session D-Bus file descriptors,
-        waking on events, minute boundaries, and 5-second memory/battery ticks.
+        waking on events and a monotonic 5-second timer for clock, memory, battery, and audio sink volume updates.
       </p>
     </section>
 
@@ -158,11 +442,11 @@ bar settings   # Settings
 bar --version  # Print version</code></pre>
       <p>
         Start the panel from <code>~/.config/labwc/autostart</code> with <code>bar &gt;/dev/null 2&gt;&amp;1 &amp;</code>.
-        Theme selection is stored in <code>~/.config/bar/config</code> as <code>theme=0</code> (0: Tao Dark, 1: Tao Parchment, 2: Sumi Ink, 3: Moss).
+        Settings and theme selection are stored in <code>~/.config/bar/config</code> and editable via <code>bar settings</code>.
       </p>
       <ul>
-        <li><code>pkill -USR1 -x bar</code> reloads the theme from <code>~/.config/bar/config</code>.</li>
-        <li><code>pkill -USR2 -x bar</code> refreshes the volume readout after hardware media key presses.</li>
+        <li><code>pkill -USR1 -x bar</code> reloads theme, icon, and font settings from <code>~/.config/bar/config</code>.</li>
+        <li><code>pkill -USR2 -x bar</code> immediately refreshes the audio readout (in addition to automatic 5-second sync).</li>
       </ul>
       <p>
         Full architecture notes, known limitations, and contribution guidelines are in the
@@ -177,19 +461,23 @@ bar --version  # Print version</code></pre>
         <a href="https://github.com/ddawnlll/bar/releases">GitHub Releases</a>.
       </p>
 
-      <h3>v0.1.2</h3>
-      <ul>
-        <li><strong>Glyph bitmap &amp; metrics cache:</strong> added a bounded FreeType glyph cache in <code>c/wl_bridge.c</code>, cutting panel CPU under rapid window-title updates from 1.50% to 0.20–0.30% of one core on <code>labwc</code> (and 93% less CPU in the 3,000-frame offscreen text benchmark).</li>
-        <li><strong>Reliable periodic updates:</strong> fixed <code>EV_TIMER</code> starvation in <code>wl_poll_event</code> using a monotonic deadline so the clock, memory, and battery indicators update every 5 seconds even during continuous Wayland, D-Bus, or pointer activity.</li>
-        <li><strong>Automatic volume sync:</strong> polled default sink volume and mute state on the 5-second timer so external volume changes appear automatically without needing <code>SIGUSR2</code>.</li>
-      </ul>
+      <div class="release-card">
+        <h3>v0.1.2</h3>
+        <ul>
+          <li><strong>Glyph bitmap &amp; metrics cache:</strong> added a bounded FreeType glyph cache in <code>c/wl_bridge.c</code>, cutting panel CPU under rapid window-title updates from 1.50% to 0.20–0.30% of one core on <code>labwc</code> (and 93% less CPU in the 3,000-frame offscreen text benchmark).</li>
+          <li><strong>Reliable periodic updates:</strong> fixed <code>EV_TIMER</code> starvation in <code>wl_poll_event</code> using a monotonic deadline so the clock, memory, and battery indicators update every 5 seconds even during continuous Wayland, D-Bus, or pointer activity.</li>
+          <li><strong>Automatic volume sync:</strong> polled default sink volume and mute state on the 5-second timer so external volume changes appear automatically without needing <code>SIGUSR2</code>.</li>
+        </ul>
+      </div>
 
-      <h3>v0.1.1</h3>
-      <ul>
-        <li>Coalesced redraw requests, ignored window notifications that do not change taskbar content, and limited Wayland <code>damage_buffer</code> calls to changed pixel bounds (reducing panel CPU under rapid title churn from 5.27% to 1.27% of one core).</li>
-        <li>Skipped commits for unchanged frames and deferred buffer-starved redraws instead of blocking on compositor round trips.</li>
-        <li>Added <code>bar --version</code> to report the installed version.</li>
-      </ul>
+      <div class="release-card">
+        <h3>v0.1.1</h3>
+        <ul>
+          <li>Coalesced redraw requests, ignored window notifications that do not change taskbar content, and limited Wayland <code>damage_buffer</code> calls to changed pixel bounds (reducing panel CPU under rapid title churn from 5.27% to 1.27% of one core).</li>
+          <li>Skipped commits for unchanged frames and deferred buffer-starved redraws instead of blocking on compositor round trips.</li>
+          <li>Added <code>bar --version</code> to report the installed version.</li>
+        </ul>
+      </div>
     </section>
   </main>
 
