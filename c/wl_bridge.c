@@ -101,6 +101,7 @@ static int create_shm_file(size_t size) {
 typedef struct {
     bool active;
     bool configured;
+    bool redraw_pending;
     int32_t width;
     int32_t height;
     struct wl_surface *wl_surf;
@@ -110,12 +111,14 @@ typedef struct {
     struct zxdg_toplevel_decoration_v1 *xdg_deco;
     shm_buf_t bufs[3];
     int cur_buf;
+    int last_buf;
 } ui_surface_t;
 
 /* ---- Foreign Toplevels ---- */
 #define MAX_TOPLEVELS 64
 typedef struct {
     bool used;
+    bool initialized;
     struct zwlr_foreign_toplevel_handle_v1 *handle;
     char title[256];
     char app_id[128];
@@ -273,18 +276,19 @@ static void tl_state(void *data, struct zwlr_foreign_toplevel_handle_v1 *h, stru
 static void tl_done(void *data, struct zwlr_foreign_toplevel_handle_v1 *h) {
     (void)h;
     toplevel_t *t = (toplevel_t *)data;
+    bool changed = !t->initialized || ((t->state ^ t->pending_state) & 3) ||
+                   strcmp(t->title, t->pending_title) || strcmp(t->app_id, t->pending_app_id);
+    t->initialized = true;
     memcpy(t->title, t->pending_title, sizeof(t->title));
     memcpy(t->app_id, t->pending_app_id, sizeof(t->app_id));
     t->state = t->pending_state;
-    wl_event_t ev = { .kind = EV_TOPLEVEL, .surface = SURF_BAR };
-    push_event(ev);
+    if (changed) wl_request_redraw(SURF_BAR);
 }
 static void tl_closed(void *data, struct zwlr_foreign_toplevel_handle_v1 *h) {
     toplevel_t *t = (toplevel_t *)data;
     zwlr_foreign_toplevel_handle_v1_destroy(h);
     memset(t, 0, sizeof(*t));
-    wl_event_t ev = { .kind = EV_TOPLEVEL, .surface = SURF_BAR };
-    push_event(ev);
+    wl_request_redraw(SURF_BAR);
 }
 static void tl_parent(void *d, struct zwlr_foreign_toplevel_handle_v1 *h, struct zwlr_foreign_toplevel_handle_v1 *p) {
     (void)d; (void)h; (void)p;
@@ -373,8 +377,7 @@ static void ws_mgr_workspace(void *d, struct ext_workspace_manager_v1 *m, struct
 }
 static void ws_mgr_done(void *d, struct ext_workspace_manager_v1 *m) {
     (void)d; (void)m;
-    wl_event_t ev = { .kind = EV_WORKSPACE, .surface = SURF_BAR };
-    push_event(ev);
+    wl_request_redraw(SURF_BAR);
 }
 static void ws_mgr_finished(void *d, struct ext_workspace_manager_v1 *m) { (void)d; (void)m; }
 static const struct ext_workspace_manager_v1_listener g_ws_mgr_listener = {
@@ -699,11 +702,12 @@ static void layer_configure(void *data, struct zwlr_layer_surface_v1 *ls, uint32
     int idx = (int)(intptr_t)data;
     ui_surface_t *s = &g_surfs[idx];
     zwlr_layer_surface_v1_ack_configure(ls, serial);
+    bool changed = !s->configured || (w > 0 && s->width != (int32_t)w) ||
+                   (h > 0 && s->height != (int32_t)h);
     if (w > 0) s->width = (int32_t)w;
     if (h > 0) s->height = (int32_t)h;
     s->configured = true;
-    wl_event_t ev = { .kind = EV_REDRAW, .surface = idx };
-    push_event(ev);
+    if (changed) wl_request_redraw(idx);
 }
 static void layer_closed(void *data, struct zwlr_layer_surface_v1 *ls) {
     (void)ls;
@@ -720,8 +724,7 @@ static void xdg_surf_configure(void *data, struct xdg_surface *xs, uint32_t seri
     ui_surface_t *s = &g_surfs[idx];
     xdg_surface_ack_configure(xs, serial);
     s->configured = true;
-    wl_event_t ev = { .kind = EV_REDRAW, .surface = idx };
-    push_event(ev);
+    wl_request_redraw(idx);
 }
 static const struct xdg_surface_listener g_xdg_surf_listener = { .configure = xdg_surf_configure };
 
@@ -825,6 +828,7 @@ void wl_set_extra_fd2(int32_t fd) { g_extra_fd2 = fd; }
 bool wl_create_bar(int32_t height, int32_t edge_top) {
     if (!g_layer_shell || !g_compositor) return false;
     ui_surface_t *s = &g_surfs[SURF_BAR];
+    s->last_buf = -1;
     s->active = true;
     s->width = g_output_w;
     s->height = height;
@@ -847,6 +851,7 @@ bool wl_open_popup(int32_t x, int32_t y, int32_t w, int32_t h, bool anchor_right
     wl_close_popup();
     if (!g_layer_shell || !g_compositor) return false;
     ui_surface_t *s = &g_surfs[SURF_POPUP];
+    s->last_buf = -1;
     s->active = true;
     s->width = w;
     s->height = h;
@@ -878,6 +883,7 @@ void wl_close_popup(void) {
     if (s->wl_surf) { wl_surface_destroy(s->wl_surf); s->wl_surf = NULL; }
     s->active = false;
     s->configured = false;
+    s->redraw_pending = false;
     if (g_pointer_surf == SURF_POPUP) g_pointer_surf = -1;
     wl_display_flush(g_display);
 }
@@ -887,6 +893,7 @@ bool wl_popup_is_open(void) { return g_surfs[SURF_POPUP].active; }
 bool wl_create_window(gs_str_t title, gs_str_t app_id, int32_t w, int32_t h) {
     if (!g_xdg_wm || !g_compositor) return false;
     ui_surface_t *s = &g_surfs[SURF_WINDOW];
+    s->last_buf = -1;
     s->active = true;
     s->width = w;
     s->height = h;
@@ -912,15 +919,36 @@ bool wl_create_window(gs_str_t title, gs_str_t app_id, int32_t w, int32_t h) {
     return true;
 }
 
+static int available_buffer(const ui_surface_t *s) {
+    for (int i = 0; i < 3; i++) {
+        if (i != s->last_buf && !s->bufs[i].busy) return i;
+    }
+    // Prefer preserving the comparison buffer, but don't stall if it is the only free one.
+    return s->last_buf >= 0 && !s->bufs[s->last_buf].busy ? s->last_buf : -1;
+}
+
+static bool pop_redraw(wl_event_t *ev) {
+    for (int i = 0; i < 3; i++) {
+        ui_surface_t *s = &g_surfs[i];
+        if (!s->active || !s->redraw_pending || !s->configured || available_buffer(s) < 0) continue;
+        s->redraw_pending = false;
+        *ev = (wl_event_t){ .kind = EV_REDRAW, .surface = i };
+        return true;
+    }
+    return false;
+}
+
 int32_t wl_poll_event(wl_event_t *ev, int32_t timeout_ms) {
     if (g_sig_quit) { ev->kind = EV_CLOSE; ev->surface = -1; return 1; }
     if (g_sig_reload) { g_sig_reload = 0; ev->kind = EV_SIGNAL; ev->surface = -1; return 1; }
     if (g_sig_usr2) { g_sig_usr2 = 0; ev->kind = EV_SIGUSR2; ev->surface = -1; return 1; }
     if (pop_event(ev)) return 1;
+    if (pop_redraw(ev)) return 1;
 
     while (wl_display_prepare_read(g_display) != 0) {
         wl_display_dispatch_pending(g_display);
         if (pop_event(ev)) return 1;
+        if (pop_redraw(ev)) return 1;
     }
     wl_display_flush(g_display);
 
@@ -966,14 +994,14 @@ int32_t wl_poll_event(wl_event_t *ev, int32_t timeout_ms) {
     if (g_sig_reload) { g_sig_reload = 0; ev->kind = EV_SIGNAL; ev->surface = -1; return 1; }
     if (g_sig_usr2) { g_sig_usr2 = 0; ev->kind = EV_SIGUSR2; ev->surface = -1; return 1; }
     if (pop_event(ev)) return 1;
+    if (pop_redraw(ev)) return 1;
     if (r == 0) { ev->kind = EV_TIMER; ev->surface = -1; return 1; }
     return 0;
 }
 
 void wl_request_redraw(int32_t surface) {
     if (surface < 0 || surface >= 3 || !g_surfs[surface].active) return;
-    wl_event_t ev = { .kind = EV_REDRAW, .surface = surface };
-    push_event(ev);
+    g_surfs[surface].redraw_pending = true;
 }
 
 int32_t wl_get_width(int32_t surface) { return (surface >= 0 && surface < 3) ? g_surfs[surface].width : 0; }
@@ -1002,18 +1030,14 @@ bool wl_begin_draw(int32_t surface) {
     if (surface < 0 || surface >= 3) return false;
     ui_surface_t *s = &g_surfs[surface];
     if (!s->active || !s->configured || s->width <= 0 || s->height <= 0) return false;
-    int idx = -1;
-    for (int i = 0; i < 3; i++) {
-        if (!s->bufs[i].busy) { idx = i; break; }
-    }
+    int idx = available_buffer(s);
     if (idx < 0) {
-        wl_display_roundtrip(g_display);
-        for (int i = 0; i < 3; i++) {
-            if (!s->bufs[i].busy) { idx = i; break; }
-        }
-        if (idx < 0) return false;
+        s->redraw_pending = true; // Retry after a wl_buffer.release wakes the event loop.
+        return false;
     }
+    if (idx == s->last_buf) s->last_buf = -1;
     if (!shm_buf_ensure(&s->bufs[idx], s->width, s->height)) return false;
+    s->redraw_pending = false;
     s->cur_buf = idx;
     g_pix = s->bufs[idx].pixels;
     g_dw = s->width;
@@ -1022,14 +1046,45 @@ bool wl_begin_draw(int32_t surface) {
     return true;
 }
 
+/* Compare against the last committed contents, not the reused buffer's old pixels. */
+static bool buffer_damage(const shm_buf_t *b, const shm_buf_t *prev,
+                          int *x, int *y, int *w, int *h) {
+    if (!prev || b->width != prev->width || b->height != prev->height) {
+        *x = 0; *y = 0; *w = b->width; *h = b->height;
+        return true;
+    }
+    int left = b->width, right = -1, top = b->height, bottom = -1;
+    for (int row = 0; row < b->height; row++) {
+        size_t offset = (size_t)row * b->width;
+        const uint32_t *a = b->pixels + offset;
+        const uint32_t *p = prev->pixels + offset;
+        if (memcmp(a, p, (size_t)b->width * sizeof(*a)) == 0) continue;
+        if (top == b->height) top = row;
+        bottom = row;
+        for (int col = 0; col < left; col++) {
+            if (a[col] != p[col]) { left = col; break; }
+        }
+        for (int col = b->width - 1; col > right; col--) {
+            if (a[col] != p[col]) { right = col; break; }
+        }
+    }
+    if (bottom < 0) return false;
+    *x = left; *y = top; *w = right - left + 1; *h = bottom - top + 1;
+    return true;
+}
+
 void wl_end_draw(int32_t surface) {
     if (surface < 0 || surface >= 3 || !g_pix) return;
     ui_surface_t *s = &g_surfs[surface];
     g_pix = NULL;
     shm_buf_t *b = &s->bufs[s->cur_buf];
+    const shm_buf_t *prev = s->last_buf < 0 ? NULL : &s->bufs[s->last_buf];
+    int x, y, w, h;
+    if (!buffer_damage(b, prev, &x, &y, &w, &h)) return;
+    s->last_buf = s->cur_buf;
     b->busy = true;
     wl_surface_attach(s->wl_surf, b->buffer, 0, 0);
-    wl_surface_damage_buffer(s->wl_surf, 0, 0, b->width, b->height);
+    wl_surface_damage_buffer(s->wl_surf, x, y, w, h);
     wl_surface_commit(s->wl_surf);
     wl_display_flush(g_display);
 }
