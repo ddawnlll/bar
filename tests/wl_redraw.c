@@ -38,4 +38,11 @@ int main(void) {
     assert(!pop_redraw(&ev));
     shm_buf_release(&s->bufs[1], NULL);
     assert(available_buffer(s) == 1 && pop_redraw(&ev) && !pop_redraw(&ev));
+
+    s->last_draw_ms = monotonic_ms() + 1000;
+    strcpy(window.pending_title, "new title");
+    tl_done(&window, NULL);
+    assert(s->title_redraw_pending && !pop_redraw(&ev));
+    s->last_draw_ms = monotonic_ms() - TITLE_REDRAW_INTERVAL_MS;
+    assert(pop_redraw(&ev) && !pop_redraw(&ev));
 }

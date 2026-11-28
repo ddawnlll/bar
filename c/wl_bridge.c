@@ -102,6 +102,8 @@ typedef struct {
     bool active;
     bool configured;
     bool redraw_pending;
+    bool title_redraw_pending;
+    int64_t last_draw_ms;
     int32_t width;
     int32_t height;
     struct wl_surface *wl_surf;
@@ -195,6 +197,15 @@ static int32_t g_extra_fd = -1;
 static int32_t g_extra_fd2 = -1;
 
 static ui_surface_t g_surfs[3];
+
+// Titles are informational. Keep the latest one without repainting at terminal update rates.
+#define TITLE_REDRAW_INTERVAL_MS 50
+
+static int64_t monotonic_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
 static int g_pointer_surf = -1;
 static int32_t g_pointer_x = 0;
 static int32_t g_pointer_y = 0;
@@ -277,12 +288,14 @@ static void tl_done(void *data, struct zwlr_foreign_toplevel_handle_v1 *h) {
     (void)h;
     toplevel_t *t = (toplevel_t *)data;
     bool changed = !t->initialized || ((t->state ^ t->pending_state) & 3) ||
-                   strcmp(t->title, t->pending_title) || strcmp(t->app_id, t->pending_app_id);
+                   strcmp(t->app_id, t->pending_app_id);
+    bool title_changed = strcmp(t->title, t->pending_title) != 0;
     t->initialized = true;
     memcpy(t->title, t->pending_title, sizeof(t->title));
     memcpy(t->app_id, t->pending_app_id, sizeof(t->app_id));
     t->state = t->pending_state;
     if (changed) wl_request_redraw(SURF_BAR);
+    else if (title_changed && g_surfs[SURF_BAR].active) g_surfs[SURF_BAR].title_redraw_pending = true;
 }
 static void tl_closed(void *data, struct zwlr_foreign_toplevel_handle_v1 *h) {
     toplevel_t *t = (toplevel_t *)data;
@@ -930,8 +943,11 @@ static int available_buffer(const ui_surface_t *s) {
 static bool pop_redraw(wl_event_t *ev) {
     for (int i = 0; i < 3; i++) {
         ui_surface_t *s = &g_surfs[i];
-        if (!s->active || !s->redraw_pending || !s->configured || available_buffer(s) < 0) continue;
+        if (!s->active || !s->configured || available_buffer(s) < 0) continue;
+        if (!s->redraw_pending && (!s->title_redraw_pending ||
+            monotonic_ms() < s->last_draw_ms + TITLE_REDRAW_INTERVAL_MS)) continue;
         s->redraw_pending = false;
+        s->title_redraw_pending = false;
         *ev = (wl_event_t){ .kind = EV_REDRAW, .surface = i };
         return true;
     }
@@ -973,7 +989,14 @@ int32_t wl_poll_event(wl_event_t *ev, int32_t timeout_ms) {
         nfds++;
     }
 
-    int r = poll(pfds, (nfds_t)nfds, timeout_ms);
+    int wait_ms = timeout_ms;
+    ui_surface_t *bar = &g_surfs[SURF_BAR];
+    if (bar->active && bar->configured && bar->title_redraw_pending && available_buffer(bar) >= 0) {
+        int64_t remaining = bar->last_draw_ms + TITLE_REDRAW_INTERVAL_MS - monotonic_ms();
+        if (remaining < 0) remaining = 0;
+        if (wait_ms < 0 || remaining < wait_ms) wait_ms = (int)remaining;
+    }
+    int r = poll(pfds, (nfds_t)nfds, wait_ms);
     if (r > 0 && (pfds[0].revents & POLLIN)) {
         wl_display_read_events(g_display);
         wl_display_dispatch_pending(g_display);
@@ -995,7 +1018,7 @@ int32_t wl_poll_event(wl_event_t *ev, int32_t timeout_ms) {
     if (g_sig_usr2) { g_sig_usr2 = 0; ev->kind = EV_SIGUSR2; ev->surface = -1; return 1; }
     if (pop_event(ev)) return 1;
     if (pop_redraw(ev)) return 1;
-    if (r == 0) { ev->kind = EV_TIMER; ev->surface = -1; return 1; }
+    if (r == 0 && wait_ms == timeout_ms) { ev->kind = EV_TIMER; ev->surface = -1; return 1; }
     return 0;
 }
 
@@ -1038,6 +1061,8 @@ bool wl_begin_draw(int32_t surface) {
     if (idx == s->last_buf) s->last_buf = -1;
     if (!shm_buf_ensure(&s->bufs[idx], s->width, s->height)) return false;
     s->redraw_pending = false;
+    s->title_redraw_pending = false;
+    if (surface == SURF_BAR) s->last_draw_ms = monotonic_ms();
     s->cur_buf = idx;
     g_pix = s->bufs[idx].pixels;
     g_dw = s->width;
