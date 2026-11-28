@@ -3,7 +3,7 @@ import src.mode_bar;
 import src.mode_monitor;
 import src.mode_settings;
 
-let VERSION = "0.1.1";
+let VERSION = "0.1.2";
 
 fn main() {
     let a = args();

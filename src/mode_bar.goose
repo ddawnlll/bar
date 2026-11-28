@@ -1195,11 +1195,14 @@ fn run(edge_top: i32) {
             bridge::sys_get_time(st.time);
             bridge::sys_mem_info(st.mem);
             let old_bat = st.bat.pct;
+            let old_chg = st.bat.charging;
             if st.bat.present { bridge::sys_battery_info(st.bat); }
-            if st.time.min != st.last_min || st.mem.used_pct != st.last_mem_pct || st.bat.pct != old_bat {
+            let vol_changed = bridge::sys_audio_poll_sink();
+            if st.time.min != st.last_min || st.mem.used_pct != st.last_mem_pct || st.bat.pct != old_bat || st.bat.charging != old_chg || vol_changed {
                 st.last_min = st.time.min;
                 st.last_mem_pct = st.mem.used_pct;
                 draw_bar(st);
+                if vol_changed && st.popup == POP_VOLUME { draw_popup(st); }
             }
         } else if ev.kind == bridge::EV_POINTER_MOVE {
             if ev.surface == bridge::SURF_BAR {

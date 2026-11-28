@@ -197,6 +197,7 @@ static int32_t g_extra_fd = -1;
 static int32_t g_extra_fd2 = -1;
 
 static ui_surface_t g_surfs[3];
+static int64_t g_next_timer_ms = 0;
 
 // Titles are informational. Keep the latest one without repainting at terminal update rates.
 #define TITLE_REDRAW_INTERVAL_MS 50
@@ -219,6 +220,7 @@ static int32_t g_key_mods = 0;
 /* FreeType2 */
 static FT_Library g_ft = NULL;
 static FT_Face g_faces[4] = { NULL, NULL, NULL, NULL }; /* 0: sans, 1: sans-bold, 2: mono, 3: mono-bold */
+static void clear_glyph_cache(void);
 
 /* Current draw state */
 static uint32_t *g_pix = NULL;
@@ -818,12 +820,13 @@ void wl_shutdown(void) {
         g_surfs[i].active = false;
     }
     if (g_ft) {
+        clear_glyph_cache();
         for (int i = 0; i < 4; i++) {
             bool dup = false;
             for (int j = 0; j < i; j++) if (g_faces[i] == g_faces[j]) dup = true;
             if (g_faces[i] && !dup) FT_Done_Face(g_faces[i]);
-            g_faces[i] = NULL;
         }
+        memset(g_faces, 0, sizeof(g_faces));
         FT_Done_FreeType(g_ft);
         g_ft = NULL;
     }
@@ -961,6 +964,16 @@ int32_t wl_poll_event(wl_event_t *ev, int32_t timeout_ms) {
     if (pop_event(ev)) return 1;
     if (pop_redraw(ev)) return 1;
 
+    int64_t now = monotonic_ms();
+    if (timeout_ms > 0) {
+        if (g_next_timer_ms == 0) g_next_timer_ms = now + timeout_ms;
+        if (now >= g_next_timer_ms) {
+            g_next_timer_ms = now + timeout_ms;
+            *ev = (wl_event_t){ .kind = EV_TIMER, .surface = -1 };
+            return 1;
+        }
+    }
+
     while (wl_display_prepare_read(g_display) != 0) {
         wl_display_dispatch_pending(g_display);
         if (pop_event(ev)) return 1;
@@ -990,6 +1003,11 @@ int32_t wl_poll_event(wl_event_t *ev, int32_t timeout_ms) {
     }
 
     int wait_ms = timeout_ms;
+    if (timeout_ms > 0) {
+        int64_t timer_rem = g_next_timer_ms - monotonic_ms();
+        if (timer_rem < 0) timer_rem = 0;
+        if (timer_rem < wait_ms) wait_ms = (int)timer_rem;
+    }
     ui_surface_t *bar = &g_surfs[SURF_BAR];
     if (bar->active && bar->configured && bar->title_redraw_pending && available_buffer(bar) >= 0) {
         int64_t remaining = bar->last_draw_ms + TITLE_REDRAW_INTERVAL_MS - monotonic_ms();
@@ -1018,7 +1036,11 @@ int32_t wl_poll_event(wl_event_t *ev, int32_t timeout_ms) {
     if (g_sig_usr2) { g_sig_usr2 = 0; ev->kind = EV_SIGUSR2; ev->surface = -1; return 1; }
     if (pop_event(ev)) return 1;
     if (pop_redraw(ev)) return 1;
-    if (r == 0 && wait_ms == timeout_ms) { ev->kind = EV_TIMER; ev->surface = -1; return 1; }
+    if (timeout_ms > 0 && monotonic_ms() >= g_next_timer_ms) {
+        g_next_timer_ms = monotonic_ms() + timeout_ms;
+        *ev = (wl_event_t){ .kind = EV_TIMER, .surface = -1 };
+        return 1;
+    }
     return 0;
 }
 
@@ -1222,12 +1244,106 @@ static uint32_t utf8_next(const uint8_t *s, int64_t len, int64_t *pos) {
     return '?';
 }
 
+enum { GLYPH_SETS = 128, GLYPH_WAYS = 4, MAX_GLYPH_BYTES = 4096 };
+
+typedef struct {
+    const uint8_t *pixels;
+    unsigned width, rows;
+    int pitch, left, top;
+    FT_Pos advance;
+    bool mono;
+} glyph_bitmap_t;
+
+typedef struct {
+    FT_Face face;
+    int32_t size_pt;
+    FT_UInt gid;
+    bool measured, rendered;
+    FT_Pos advance;
+    glyph_bitmap_t bitmap;
+    uint8_t *pixels;
+} glyph_cache_entry_t;
+
+static glyph_cache_entry_t g_glyphs[GLYPH_SETS][GLYPH_WAYS];
+static unsigned g_glyph_victim[GLYPH_SETS];
+static FT_Face g_sized_face;
+static int32_t g_sized_pt;
+
+static void clear_glyph_cache(void) {
+    for (unsigned set = 0; set < GLYPH_SETS; set++) {
+        for (unsigned way = 0; way < GLYPH_WAYS; way++) free(g_glyphs[set][way].pixels);
+    }
+    memset(g_glyphs, 0, sizeof(g_glyphs));
+    memset(g_glyph_victim, 0, sizeof(g_glyph_victim));
+    g_sized_face = NULL;
+}
+
 static FT_Face select_face(int32_t mono, int32_t size_pt, bool bold) {
     int idx = (mono ? 2 : 0) + (bold ? 1 : 0);
     FT_Face f = g_faces[idx];
     if (!f) return NULL;
-    FT_Set_Char_Size(f, 0, (FT_F26Dot6)(size_pt * 64), 96, 96);
+    if (f != g_sized_face || size_pt != g_sized_pt) {
+        if (FT_Set_Char_Size(f, 0, (FT_F26Dot6)size_pt * 64, 96, 96) != 0) return NULL;
+        g_sized_face = f;
+        g_sized_pt = size_pt;
+    }
     return f;
+}
+
+static glyph_cache_entry_t *glyph_entry(FT_Face f, FT_UInt gid) {
+    unsigned set = (gid * 37u + (uint32_t)g_sized_pt * 53u + (unsigned)((uintptr_t)f >> 4)) % GLYPH_SETS;
+    for (unsigned way = 0; way < GLYPH_WAYS; way++) {
+        glyph_cache_entry_t *e = &g_glyphs[set][way];
+        if (e->face == f && e->size_pt == g_sized_pt && e->gid == gid) return e;
+    }
+    glyph_cache_entry_t *e = &g_glyphs[set][g_glyph_victim[set]++ % GLYPH_WAYS];
+    free(e->pixels);
+    *e = (glyph_cache_entry_t){ .face = f, .size_pt = g_sized_pt, .gid = gid };
+    return e;
+}
+
+static FT_Pos glyph_advance(FT_Face f, FT_UInt gid) {
+    glyph_cache_entry_t *e = glyph_entry(f, gid);
+    if (!e->measured) {
+        if (FT_Load_Glyph(f, gid, FT_LOAD_TARGET_LIGHT) != 0) return 0;
+        e->advance = f->glyph->advance.x;
+        e->measured = true;
+    }
+    return e->advance;
+}
+
+static bool glyph_bitmap(FT_Face f, FT_UInt gid, glyph_bitmap_t *out) {
+    glyph_cache_entry_t *e = glyph_entry(f, gid);
+    if (e->rendered) { *out = e->bitmap; return true; }
+    if (FT_Load_Glyph(f, gid, FT_LOAD_RENDER | FT_LOAD_TARGET_LIGHT) != 0) return false;
+    const FT_GlyphSlot slot = f->glyph;
+    const FT_Bitmap *bm = &slot->bitmap;
+    *out = (glyph_bitmap_t){ .pixels = bm->buffer, .width = bm->width, .rows = bm->rows,
+                            .pitch = bm->pitch, .left = slot->bitmap_left,
+                            .top = slot->bitmap_top, .advance = slot->advance.x };
+    if (!bm->width || !bm->rows) {
+        out->width = out->rows = 0;
+        out->pixels = NULL;
+    } else {
+        if (bm->pixel_mode == FT_PIXEL_MODE_MONO) {
+            out->mono = true;
+            return true;
+        }
+        if (bm->pixel_mode != FT_PIXEL_MODE_GRAY) return false;
+        // Keep oversized bitmaps usable without storing them or growing the cache.
+        if (bm->width > MAX_GLYPH_BYTES / bm->rows) return true;
+        e->pixels = malloc((size_t)bm->rows * bm->width);
+        if (!e->pixels) return true;
+        for (unsigned row = 0; row < bm->rows; row++) {
+            memcpy(e->pixels + (size_t)row * bm->width,
+                   bm->buffer + (ptrdiff_t)row * bm->pitch, bm->width);
+        }
+        out->pixels = e->pixels;
+        out->pitch = (int)bm->width;
+    }
+    e->bitmap = *out;
+    e->rendered = true;
+    return true;
 }
 
 static inline void blend_glyph_px(int32_t x, int32_t y, uint8_t r, uint8_t g, uint8_t b, uint8_t cov) {
@@ -1254,9 +1370,7 @@ static inline void blend_glyph_px(int32_t x, int32_t y, uint8_t r, uint8_t g, ui
     *dst = (255u << 24) | (or_ << 16) | (og_ << 8) | ob_;
 }
 
-int32_t wl_measure_text(gs_str_t text, int32_t mono, int32_t size_pt, bool bold) {
-    FT_Face f = select_face(mono, size_pt, bold);
-    if (!f || text.len <= 0) return 0;
+static int32_t measure_text(FT_Face f, gs_str_t text) {
     int64_t pen_266 = 0;
     int64_t pos = 0;
     FT_UInt prev_gid = 0;
@@ -1269,12 +1383,27 @@ int32_t wl_measure_text(gs_str_t text, int32_t mono, int32_t size_pt, bool bold)
             FT_Vector kd;
             if (FT_Get_Kerning(f, prev_gid, gid, FT_KERNING_DEFAULT, &kd) == 0) pen_266 += kd.x;
         }
-        if (FT_Load_Glyph(f, gid, FT_LOAD_TARGET_LIGHT) == 0) {
-            pen_266 += f->glyph->advance.x;
-        }
+        pen_266 += glyph_advance(f, gid);
         prev_gid = gid;
     }
     return (int32_t)((pen_266 + 32) >> 6);
+}
+
+int32_t wl_measure_text(gs_str_t text, int32_t mono, int32_t size_pt, bool bold) {
+    FT_Face f = select_face(mono, size_pt, bold);
+    return f ? measure_text(f, text) : 0;
+}
+
+static void draw_glyph(const glyph_bitmap_t *bm, int32_t x, int32_t baseline) {
+    int32_t gx = x + bm->left;
+    int32_t gy = baseline - bm->top;
+    for (unsigned r = 0; r < bm->rows; r++) {
+        const uint8_t *row = bm->pixels + (ptrdiff_t)r * bm->pitch;
+        for (unsigned c = 0; c < bm->width; c++) {
+            uint8_t cov = bm->mono ? ((row[c / 8] & (0x80u >> (c % 8))) ? 255 : 0) : row[c];
+            if (cov) blend_glyph_px(gx + (int32_t)c, gy + (int32_t)r, g_cr, g_cg, g_cb, cov);
+        }
+    }
 }
 
 void wl_draw_text(gs_str_t text, int32_t x, int32_t y, int32_t max_w, int32_t mono, int32_t size_pt, bool bold, int32_t align) {
@@ -1282,12 +1411,12 @@ void wl_draw_text(gs_str_t text, int32_t x, int32_t y, int32_t max_w, int32_t mo
     FT_Face f = select_face(mono, size_pt, bold);
     if (!f) return;
 
-    int32_t total_w = wl_measure_text(text, mono, size_pt, bold);
+    int32_t total_w = max_w > 0 ? measure_text(f, text) : 0;
     bool ellipsize = (max_w > 0 && total_w > max_w);
     int32_t dot_w = 0;
     if (ellipsize) {
         gs_str_t dots = { (const uint8_t *)"...", 3 };
-        dot_w = wl_measure_text(dots, mono, size_pt, bold);
+        dot_w = measure_text(f, dots);
     }
 
     int32_t start_x = x;
@@ -1295,7 +1424,7 @@ void wl_draw_text(gs_str_t text, int32_t x, int32_t y, int32_t max_w, int32_t mo
         if (align == 1) start_x = x + (max_w - total_w) / 2;
         else if (align == 2) start_x = x + (max_w - total_w);
     }
-    int64_t pen_266 = (int64_t)start_x << 6;
+    int64_t pen_266 = (int64_t)start_x * 64;
     int32_t baseline = y + (int32_t)((f->size->metrics.ascender + 32) >> 6);
     int32_t limit_x = (max_w > 0) ? (x + max_w - (ellipsize ? dot_w : 0)) : 1000000;
 
@@ -1310,37 +1439,22 @@ void wl_draw_text(gs_str_t text, int32_t x, int32_t y, int32_t max_w, int32_t mo
             FT_Vector kd;
             if (FT_Get_Kerning(f, prev_gid, gid, FT_KERNING_DEFAULT, &kd) == 0) pen_266 += kd.x;
         }
-        if (FT_Load_Glyph(f, gid, FT_LOAD_RENDER | FT_LOAD_TARGET_LIGHT) != 0) continue;
+        glyph_bitmap_t bm;
+        if (!glyph_bitmap(f, gid, &bm)) continue;
         int32_t pen_x = (int32_t)((pen_266 + 32) >> 6);
-        int32_t adv_px = (int32_t)((f->glyph->advance.x + 32) >> 6);
+        int32_t adv_px = (int32_t)((bm.advance + 32) >> 6);
         if (ellipsize && pen_x + adv_px > limit_x) {
             FT_UInt dot_gid = FT_Get_Char_Index(f, '.');
-            for (int d = 0; d < 3; d++) {
-                if (FT_Load_Glyph(f, dot_gid, FT_LOAD_RENDER | FT_LOAD_TARGET_LIGHT) == 0) {
-                    FT_Bitmap *bm = &f->glyph->bitmap;
-                    int32_t gx = (int32_t)((pen_266 + 32) >> 6) + f->glyph->bitmap_left;
-                    int32_t gy = baseline - f->glyph->bitmap_top;
-                    for (unsigned r = 0; r < bm->rows; r++) {
-                        for (unsigned c = 0; c < bm->width; c++) {
-                            uint8_t v = bm->buffer[r * (unsigned)bm->pitch + c];
-                            if (v) blend_glyph_px(gx + (int32_t)c, gy + (int32_t)r, g_cr, g_cg, g_cb, v);
-                        }
-                    }
-                    pen_266 += f->glyph->advance.x;
+            if (glyph_bitmap(f, dot_gid, &bm)) {
+                for (int d = 0; d < 3; d++) {
+                    draw_glyph(&bm, (int32_t)((pen_266 + 32) >> 6), baseline);
+                    pen_266 += bm.advance;
                 }
             }
             break;
         }
-        FT_Bitmap *bm = &f->glyph->bitmap;
-        int32_t gx = pen_x + f->glyph->bitmap_left;
-        int32_t gy = baseline - f->glyph->bitmap_top;
-        for (unsigned r = 0; r < bm->rows; r++) {
-            for (unsigned c = 0; c < bm->width; c++) {
-                uint8_t v = bm->buffer[r * (unsigned)bm->pitch + c];
-                if (v) blend_glyph_px(gx + (int32_t)c, gy + (int32_t)r, g_cr, g_cg, g_cb, v);
-            }
-        }
-        pen_266 += f->glyph->advance.x;
+        draw_glyph(&bm, pen_x, baseline);
+        pen_266 += bm.advance;
         prev_gid = gid;
     }
 }

@@ -17,6 +17,7 @@
         <a href="#install">Install</a>
         <a href="#benchmarks">Benchmarks</a>
         <a href="#docs">Usage</a>
+        <a href="#releases">Releases</a>
         <a href="https://github.com/ddawnlll/bar">Source</a>
       </nav>
     </div>
@@ -153,7 +154,8 @@ install -Dm755 bar ~/.local/bin/bar</code></pre>
       <pre><code>bar            # Bottom panel (default)
 bar --top      # Top panel
 bar monitor    # Activity Monitor
-bar settings   # Settings</code></pre>
+bar settings   # Settings
+bar --version  # Print version</code></pre>
       <p>
         Start the panel from <code>~/.config/labwc/autostart</code> with <code>bar &gt;/dev/null 2&gt;&amp;1 &amp;</code>.
         Theme selection is stored in <code>~/.config/bar/config</code> as <code>theme=0</code> (0: Tao Dark, 1: Tao Parchment, 2: Sumi Ink, 3: Moss).
@@ -166,6 +168,28 @@ bar settings   # Settings</code></pre>
         Full architecture notes, known limitations, and contribution guidelines are in the
         <a href="https://github.com/ddawnlll/bar#readme">repository README</a>.
       </p>
+    </section>
+
+    <section id="releases">
+      <h2>Release Notes</h2>
+      <p>
+        Tagged releases and source archives are published on
+        <a href="https://github.com/ddawnlll/bar/releases">GitHub Releases</a>.
+      </p>
+
+      <h3>v0.1.2</h3>
+      <ul>
+        <li><strong>Glyph bitmap &amp; metrics cache:</strong> added a bounded FreeType glyph cache in <code>c/wl_bridge.c</code>, cutting panel CPU under rapid window-title updates from 1.50% to 0.20–0.30% of one core on <code>labwc</code> (and 93% less CPU in the 3,000-frame offscreen text benchmark).</li>
+        <li><strong>Reliable periodic updates:</strong> fixed <code>EV_TIMER</code> starvation in <code>wl_poll_event</code> using a monotonic deadline so the clock, memory, and battery indicators update every 5 seconds even during continuous Wayland, D-Bus, or pointer activity.</li>
+        <li><strong>Automatic volume sync:</strong> polled default sink volume and mute state on the 5-second timer so external volume changes appear automatically without needing <code>SIGUSR2</code>.</li>
+      </ul>
+
+      <h3>v0.1.1</h3>
+      <ul>
+        <li>Coalesced redraw requests, ignored window notifications that do not change taskbar content, and limited Wayland <code>damage_buffer</code> calls to changed pixel bounds (reducing panel CPU under rapid title churn from 5.27% to 1.27% of one core).</li>
+        <li>Skipped commits for unchanged frames and deferred buffer-starved redraws instead of blocking on compositor round trips.</li>
+        <li>Added <code>bar --version</code> to report the installed version.</li>
+      </ul>
     </section>
   </main>
 
