@@ -79,6 +79,7 @@ void sys_spawn_self(gs_str_t arg);
 
 /* Audio (PipeWire / WirePlumber) */
 void sys_audio_refresh(void);
+bool sys_audio_poll_sink(void);
 int32_t sys_audio_sink_vol(void);
 bool sys_audio_sink_muted(void);
 int32_t sys_audio_source_vol(void);

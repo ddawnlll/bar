@@ -629,6 +629,13 @@ void sys_audio_refresh(void) {
 }
 
 int32_t sys_audio_sink_vol(void) { return g_sink_vol; }
+
+bool sys_audio_poll_sink(void) {
+    int32_t old_vol = g_sink_vol;
+    bool old_muted = g_sink_muted;
+    parse_wpctl_vol("@DEFAULT_AUDIO_SINK@", &g_sink_vol, &g_sink_muted);
+    return g_sink_vol != old_vol || g_sink_muted != old_muted;
+}
 bool sys_audio_sink_muted(void) { return g_sink_muted; }
 int32_t sys_audio_source_vol(void) { return g_source_vol; }
 bool sys_audio_source_muted(void) { return g_source_muted; }

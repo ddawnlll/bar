@@ -193,6 +193,7 @@ extern fn sys_spawn_self(arg: const u8[:]);
 
 // Audio
 extern fn sys_audio_refresh();
+extern fn sys_audio_poll_sink() -> bool;
 extern fn sys_audio_sink_vol() -> i32;
 extern fn sys_audio_sink_muted() -> bool;
 extern fn sys_audio_source_vol() -> i32;

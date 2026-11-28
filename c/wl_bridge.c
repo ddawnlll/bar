@@ -197,6 +197,7 @@ static int32_t g_extra_fd = -1;
 static int32_t g_extra_fd2 = -1;
 
 static ui_surface_t g_surfs[3];
+static int64_t g_next_timer_ms = 0;
 
 // Titles are informational. Keep the latest one without repainting at terminal update rates.
 #define TITLE_REDRAW_INTERVAL_MS 50
@@ -963,6 +964,16 @@ int32_t wl_poll_event(wl_event_t *ev, int32_t timeout_ms) {
     if (pop_event(ev)) return 1;
     if (pop_redraw(ev)) return 1;
 
+    int64_t now = monotonic_ms();
+    if (timeout_ms > 0) {
+        if (g_next_timer_ms == 0) g_next_timer_ms = now + timeout_ms;
+        if (now >= g_next_timer_ms) {
+            g_next_timer_ms = now + timeout_ms;
+            *ev = (wl_event_t){ .kind = EV_TIMER, .surface = -1 };
+            return 1;
+        }
+    }
+
     while (wl_display_prepare_read(g_display) != 0) {
         wl_display_dispatch_pending(g_display);
         if (pop_event(ev)) return 1;
@@ -992,6 +1003,11 @@ int32_t wl_poll_event(wl_event_t *ev, int32_t timeout_ms) {
     }
 
     int wait_ms = timeout_ms;
+    if (timeout_ms > 0) {
+        int64_t timer_rem = g_next_timer_ms - monotonic_ms();
+        if (timer_rem < 0) timer_rem = 0;
+        if (timer_rem < wait_ms) wait_ms = (int)timer_rem;
+    }
     ui_surface_t *bar = &g_surfs[SURF_BAR];
     if (bar->active && bar->configured && bar->title_redraw_pending && available_buffer(bar) >= 0) {
         int64_t remaining = bar->last_draw_ms + TITLE_REDRAW_INTERVAL_MS - monotonic_ms();
@@ -1020,7 +1036,11 @@ int32_t wl_poll_event(wl_event_t *ev, int32_t timeout_ms) {
     if (g_sig_usr2) { g_sig_usr2 = 0; ev->kind = EV_SIGUSR2; ev->surface = -1; return 1; }
     if (pop_event(ev)) return 1;
     if (pop_redraw(ev)) return 1;
-    if (r == 0 && wait_ms == timeout_ms) { ev->kind = EV_TIMER; ev->surface = -1; return 1; }
+    if (timeout_ms > 0 && monotonic_ms() >= g_next_timer_ms) {
+        g_next_timer_ms = monotonic_ms() + timeout_ms;
+        *ev = (wl_event_t){ .kind = EV_TIMER, .surface = -1 };
+        return 1;
+    }
     return 0;
 }
 
