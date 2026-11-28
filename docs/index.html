@@ -78,15 +78,43 @@
       </p>
 
       <div class="svg-card">
-        <svg viewBox="0 0 880 300" role="img" aria-label="Grouped bar chart comparing memory and shared library count of bar v0.1.2 versus sfwbar">
+        <svg viewBox="0 0 880 250" role="img" aria-label="Bar chart comparing installed footprint and dependency count of bar v0.1.3 versus sfwbar, waybar, and swaybar">
           <defs>
             <linearGradient id="grad-bar" x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stop-color="#d8a657"/>
               <stop offset="100%" stop-color="#a3b18a"/>
             </linearGradient>
           </defs>
+          <text x="16" y="24" fill="#f4eada" font-family="IBM Plex Sans, sans-serif" font-size="14" font-weight="600">Installed Footprint (KiB) — bar vs sfwbar vs Waybar vs swaybar (Lower is Better)</text>
+          <text x="864" y="24" text-anchor="end" fill="#a3b18a" font-family="IBM Plex Mono, monospace" font-size="12" font-weight="600">16.8x smaller than Waybar</text>
 
-          <text x="16" y="24" fill="#f4eada" font-family="IBM Plex Sans, sans-serif" font-size="14" font-weight="600">Memory (MB) &amp; Shared Libraries (DSOs) — Lower is Better</text>
+          <!-- bar v0.1.3: 233 KiB -->
+          <text x="16" y="66" fill="#f4eada" font-family="IBM Plex Mono, monospace" font-size="12" font-weight="600">bar v0.1.3</text>
+          <rect x="145" y="51" width="24" height="22" rx="2" fill="url(#grad-bar)"/>
+          <text x="177" y="66" fill="#d8a657" font-family="IBM Plex Mono, monospace" font-size="12" font-weight="700">233 KiB (6 direct libs, 16 DSOs, 2.64 MiB PSS)</text>
+
+          <!-- sfwbar: 1,282 KiB -->
+          <text x="16" y="108" fill="#dcd7ba" font-family="IBM Plex Mono, monospace" font-size="12">sfwbar</text>
+          <rect x="145" y="93" width="132" height="22" rx="2" fill="#6b6255"/>
+          <text x="285" y="108" fill="#dcd7ba" font-family="IBM Plex Mono, monospace" font-size="12">1,282 KiB (GTK3 + json-c, 73 DSOs, 14.2 MiB PSS)</text>
+
+          <!-- waybar: 3,904 KiB -->
+          <text x="16" y="150" fill="#dcd7ba" font-family="IBM Plex Mono, monospace" font-size="12">waybar</text>
+          <rect x="145" y="135" width="402" height="22" rx="2" fill="#b86b52"/>
+          <text x="555" y="150" fill="#f4eada" font-family="IBM Plex Mono, monospace" font-size="12">3,904 KiB (31+ deps: GTK3, gtkmm3, cairomm)</text>
+
+          <!-- swaybar (sway): 5,930 KiB -->
+          <text x="16" y="192" fill="#dcd7ba" font-family="IBM Plex Mono, monospace" font-size="12">swaybar (sway)</text>
+          <rect x="145" y="177" width="610" height="22" rx="2" fill="#7d6e5d"/>
+          <text x="763" y="192" fill="#dcd7ba" font-family="IBM Plex Mono, monospace" font-size="12">5,930 KiB (Cairo+Pango)</text>
+
+          <text x="16" y="232" fill="#a69d8f" font-family="IBM Plex Mono, monospace" font-size="11">bar &amp; sfwbar runtime memory measured live on this host; Waybar &amp; swaybar sizes from CachyOS pacman -Si.</text>
+        </svg>
+      </div>
+
+      <div class="svg-card">
+        <svg viewBox="0 0 880 300" role="img" aria-label="Grouped bar chart comparing live memory and shared library count of bar v0.1.3 versus sfwbar">
+          <text x="16" y="24" fill="#f4eada" font-family="IBM Plex Sans, sans-serif" font-size="14" font-weight="600">Live Runtime Memory (MB) &amp; Shared Libraries (DSOs) — Lower is Better</text>
           <rect x="610" y="12" width="14" height="14" rx="2" fill="url(#grad-bar)"/>
           <text x="630" y="24" fill="#f4eada" font-family="IBM Plex Mono, monospace" font-size="12">bar v0.1.3</text>
           <rect x="728" y="12" width="14" height="14" rx="2" fill="#6b6255"/>
@@ -190,27 +218,6 @@
             </tr>
           </tbody>
         </table>
-      </div>
-
-      <div class="svg-card">
-        <svg viewBox="0 0 880 210" role="img" aria-label="Horizontal bar chart comparing installed binary and package size of bar v0.1.3 versus sfwbar and waybar">
-          <text x="16" y="24" fill="#f4eada" font-family="IBM Plex Sans, sans-serif" font-size="14" font-weight="600">Installed Footprint (KiB) — bar vs sfwbar vs Waybar (Lower is Better)</text>
-          <text x="864" y="24" text-anchor="end" fill="#a3b18a" font-family="IBM Plex Mono, monospace" font-size="12" font-weight="600">16.8x smaller than Waybar</text>
-
-          <text x="16" y="66" fill="#f4eada" font-family="IBM Plex Mono, monospace" font-size="12" font-weight="600">bar v0.1.3</text>
-          <rect x="140" y="52" width="42" height="20" rx="2" fill="url(#grad-bar)"/>
-          <text x="190" y="66" fill="#d8a657" font-family="IBM Plex Mono, monospace" font-size="12" font-weight="700">233 KiB (16 DSOs, 6 direct libs)</text>
-
-          <text x="16" y="108" fill="#dcd7ba" font-family="IBM Plex Mono, monospace" font-size="12">sfwbar</text>
-          <rect x="140" y="94" width="230" height="20" rx="2" fill="#6b6255"/>
-          <text x="378" y="108" fill="#dcd7ba" font-family="IBM Plex Mono, monospace" font-size="12">1,282 KiB (73 DSOs, GTK3 + json-c)</text>
-
-          <text x="16" y="150" fill="#dcd7ba" font-family="IBM Plex Mono, monospace" font-size="12">waybar</text>
-          <rect x="140" y="136" width="700" height="20" rx="2" fill="#b86b52"/>
-          <text x="840" y="174" text-anchor="end" fill="#f4eada" font-family="IBM Plex Mono, monospace" font-size="12">3,904 KiB (31+ package deps: GTK3, gtkmm3, cairomm, atkmm, spdlog)</text>
-
-          <text x="16" y="194" fill="#a69d8f" font-family="IBM Plex Mono, monospace" font-size="11">swaybar ships inside sway (5.93 MiB package) with Cairo + Pango + gdk-pixbuf2 and requires Sway IPC.</text>
-        </svg>
       </div>
 
       <h3>CPU Under Rapid Window-Title Churn (labwc)</h3>
