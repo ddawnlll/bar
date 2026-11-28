@@ -71,9 +71,10 @@
         <code>bar</code> skips the toolkit stack completely and talks directly to Wayland, FreeType2, and D-Bus.
       </p>
 
-      <h3>Measured Footprint: bar v0.1.2 vs sfwbar</h3>
+      <h3>Measured Footprint: bar v0.1.3 vs sfwbar, Waybar &amp; swaybar</h3>
       <p class="note">
-        Measured live on the same CachyOS / labwc desktop using <code>/proc/$PID/smaps_rollup</code> and <code>ldd</code>.
+        Runtime memory and DSOs measured live on CachyOS / labwc via <code>/proc/$PID/smaps_rollup</code> and <code>ldd</code>;
+        package footprint from CachyOS <code>pacman -Si</code>.
       </p>
 
       <div class="svg-card">
@@ -189,6 +190,27 @@
             </tr>
           </tbody>
         </table>
+      </div>
+
+      <div class="svg-card">
+        <svg viewBox="0 0 880 210" role="img" aria-label="Horizontal bar chart comparing installed binary and package size of bar v0.1.3 versus sfwbar and waybar">
+          <text x="16" y="24" fill="#f4eada" font-family="IBM Plex Sans, sans-serif" font-size="14" font-weight="600">Installed Footprint (KiB) — bar vs sfwbar vs Waybar (Lower is Better)</text>
+          <text x="864" y="24" text-anchor="end" fill="#a3b18a" font-family="IBM Plex Mono, monospace" font-size="12" font-weight="600">16.8x smaller than Waybar</text>
+
+          <text x="16" y="66" fill="#f4eada" font-family="IBM Plex Mono, monospace" font-size="12" font-weight="600">bar v0.1.3</text>
+          <rect x="140" y="52" width="42" height="20" rx="2" fill="url(#grad-bar)"/>
+          <text x="190" y="66" fill="#d8a657" font-family="IBM Plex Mono, monospace" font-size="12" font-weight="700">233 KiB (16 DSOs, 6 direct libs)</text>
+
+          <text x="16" y="108" fill="#dcd7ba" font-family="IBM Plex Mono, monospace" font-size="12">sfwbar</text>
+          <rect x="140" y="94" width="230" height="20" rx="2" fill="#6b6255"/>
+          <text x="378" y="108" fill="#dcd7ba" font-family="IBM Plex Mono, monospace" font-size="12">1,282 KiB (73 DSOs, GTK3 + json-c)</text>
+
+          <text x="16" y="150" fill="#dcd7ba" font-family="IBM Plex Mono, monospace" font-size="12">waybar</text>
+          <rect x="140" y="136" width="700" height="20" rx="2" fill="#b86b52"/>
+          <text x="840" y="174" text-anchor="end" fill="#f4eada" font-family="IBM Plex Mono, monospace" font-size="12">3,904 KiB (31+ package deps: GTK3, gtkmm3, cairomm, atkmm, spdlog)</text>
+
+          <text x="16" y="194" fill="#a69d8f" font-family="IBM Plex Mono, monospace" font-size="11">swaybar ships inside sway (5.93 MiB package) with Cairo + Pango + gdk-pixbuf2 and requires Sway IPC.</text>
+        </svg>
       </div>
 
       <h3>CPU Under Rapid Window-Title Churn (labwc)</h3>
@@ -342,6 +364,7 @@
               <th class="col-bar">bar</th>
               <th>Waybar</th>
               <th>sfwbar</th>
+              <th>swaybar</th>
               <th>Eww / AGS</th>
               <th>Yambar</th>
             </tr>
@@ -352,14 +375,25 @@
               <td class="col-bar">Direct SHM + FreeType2</td>
               <td>GTK3 + Cairo + Pango</td>
               <td>GTK3 + Cairo + Pango</td>
+              <td>Cairo + Pango</td>
               <td>GTK3/4 + Rust or JS</td>
               <td>Wayland SHM + fcft</td>
+            </tr>
+            <tr>
+              <td>Compositor Scope</td>
+              <td class="col-bar"><span class="pill pill-yes">Any wlroots</span></td>
+              <td><span class="pill pill-yes">Any wlroots</span></td>
+              <td><span class="pill pill-yes">Any wlroots</span></td>
+              <td><span class="pill pill-no">Sway only</span></td>
+              <td><span class="pill pill-yes">Any wlroots</span></td>
+              <td><span class="pill pill-yes">Any wlroots</span></td>
             </tr>
             <tr>
               <td>App Launcher + Icons</td>
               <td class="col-bar"><span class="pill pill-yes">Built-in</span></td>
               <td><span class="pill pill-no">External (wofi/fuzzel)</span></td>
               <td><span class="pill pill-no">External</span></td>
+              <td><span class="pill pill-no">No</span></td>
               <td><span class="pill pill-warn">Custom code</span></td>
               <td><span class="pill pill-no">No</span></td>
             </tr>
@@ -368,6 +402,7 @@
               <td class="col-bar"><span class="pill pill-yes">Native</span></td>
               <td><span class="pill pill-yes">GTK SNI</span></td>
               <td><span class="pill pill-yes">GTK SNI</span></td>
+              <td><span class="pill pill-yes">Built-in</span></td>
               <td><span class="pill pill-warn">Manual / JS</span></td>
               <td><span class="pill pill-no">No</span></td>
             </tr>
@@ -376,6 +411,7 @@
               <td class="col-bar"><span class="pill pill-yes">All built-in</span></td>
               <td><span class="pill pill-no">External scripts</span></td>
               <td><span class="pill pill-warn">User widgets</span></td>
+              <td><span class="pill pill-no">i3status text</span></td>
               <td><span class="pill pill-warn">User widgets</span></td>
               <td><span class="pill pill-no">No</span></td>
             </tr>
@@ -386,12 +422,14 @@
               <td><span class="pill pill-no">No</span></td>
               <td><span class="pill pill-no">No</span></td>
               <td><span class="pill pill-no">No</span></td>
+              <td><span class="pill pill-no">No</span></td>
             </tr>
             <tr>
               <td>Built-in Settings &amp; Theme GUI</td>
               <td class="col-bar"><span class="pill pill-yes">bar settings</span></td>
               <td><span class="pill pill-no">JSON + CSS</span></td>
               <td><span class="pill pill-no">Widget DSL + CSS</span></td>
+              <td><span class="pill pill-no">sway config</span></td>
               <td><span class="pill pill-no">Yuck/JS + SCSS</span></td>
               <td><span class="pill pill-no">YAML</span></td>
             </tr>
