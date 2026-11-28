@@ -78,8 +78,11 @@ void sys_spawn_cmd(gs_str_t cmd);
 void sys_spawn_self(gs_str_t arg);
 
 /* Audio (PipeWire / WirePlumber) */
+int32_t sys_audio_init(void);
+void sys_audio_shutdown(void);
+bool sys_audio_dispatch(void);
+int32_t sys_audio_fd(void);
 void sys_audio_refresh(void);
-bool sys_audio_poll_sink(void);
 int32_t sys_audio_sink_vol(void);
 bool sys_audio_sink_muted(void);
 int32_t sys_audio_source_vol(void);
@@ -102,7 +105,7 @@ void sys_audio_set_default_source(int32_t id);
 /* D-Bus: NetworkManager, BlueZ, login1 */
 int32_t sys_dbus_init(void);
 void sys_dbus_shutdown(void);
-bool sys_dbus_dispatch(void);
+int32_t sys_dbus_dispatch(void);
 
 /* Network */
 void sys_net_refresh(void);

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.3
+
+- Eliminate periodic audio subprocesses: replace 5-second `wpctl` polling with a zero-dependency PipeWire/PulseAudio native Unix-socket monitor (`EV_AUDIO` in `c/sys_bridge.c` and `c/wl_bridge.c`), dropping idle wakeups by 43% (23 to 13 over 15 s) and child process CPU to 0.
+- Granular D-Bus dispatch: `sys_dbus_dispatch()` returns a NetworkManager/BlueZ bitmask so only the changed subsystem refreshes.
+- Dirty-region taskbar rasterization (`wl_begin_draw_clip` + `draw_bar_taskbar`), 64-entry text measurement cache (`0.127 s` vs `0.133 s` on 3,000-frame benchmark), lazy FreeType face loading, and adaptive 3rd-buffer SHM cleanup.
+- Add `Makefile` `release` target (`-Os -ffunction-sections -fdata-sections -fno-unwind-tables -fno-asynchronous-unwind-tables -Wl,--gc-sections -Wl,--as-needed -s`), shrinking the binary from 340,320 B (332.3 KiB) to 238,480 B (232.9 KiB).
+- Lower 100 Hz title-churn panel CPU by 40% vs v0.1.2 (0.333% to 0.200% of one core) and achieve 0.000% idle CPU over 15 s.
+
 ## 0.1.2
 
 - Add a bounded cache for FreeType glyph metrics and grayscale bitmaps in `c/wl_bridge.c`, cutting panel CPU under rapid window-title updates from 1.50% to 0.20–0.30% of one core on `labwc` (and 93% less CPU in the 3,000-frame offscreen text benchmark).

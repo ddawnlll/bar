@@ -989,7 +989,7 @@ fn run() {
         } else if ev.kind == bridge::EV_REDRAW || ev.kind == bridge::EV_OUTPUT {
             draw_settings(st);
         } else if ev.kind == bridge::EV_DBUS {
-            if bridge::sys_dbus_dispatch() && st.tab == 2 {
+            if bridge::sys_dbus_dispatch() != 0 && st.tab == 2 {
                 bridge::sys_net_refresh();
                 bridge::sys_bt_refresh();
                 draw_settings(st);

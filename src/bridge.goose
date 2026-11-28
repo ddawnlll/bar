@@ -23,6 +23,7 @@ let EV_SIGNAL: i32 = 13;
 let EV_DBUS: i32 = 14;
 let EV_SIGUSR2: i32 = 15;
 let EV_TRAY: i32 = 16;
+let EV_AUDIO: i32 = 17;
 
 // Mouse buttons
 let BTN_LEFT: i32 = 272;
@@ -103,6 +104,7 @@ extern fn wl_init(need_toplevel: bool, need_workspace: bool, need_output: bool) 
 extern fn wl_shutdown();
 extern fn wl_set_extra_fd(fd: i32);
 extern fn wl_set_extra_fd2(fd: i32);
+extern fn wl_set_extra_fd3(fd: i32);
 extern fn wl_poll_event(ev: WlEvent&, timeout_ms: i32) -> i32;
 extern fn wl_request_redraw(surface: i32);
 extern fn wl_get_width(surface: i32) -> i32;
@@ -119,6 +121,7 @@ extern fn wl_create_window(title: const u8[:], app_id: const u8[:], w: i32, h: i
 
 // Drawing
 extern fn wl_begin_draw(surface: i32) -> bool;
+extern fn wl_begin_draw_clip(surface: i32, x: i32, y: i32, w: i32, h: i32) -> bool;
 extern fn wl_end_draw(surface: i32);
 extern fn wl_set_color(rgba: u32);
 extern fn wl_fill_rect(x: i32, y: i32, w: i32, h: i32);
@@ -192,8 +195,11 @@ extern fn sys_spawn_cmd(cmd: const u8[:]);
 extern fn sys_spawn_self(arg: const u8[:]);
 
 // Audio
+extern fn sys_audio_init() -> i32;
+extern fn sys_audio_shutdown();
+extern fn sys_audio_dispatch() -> bool;
+extern fn sys_audio_fd() -> i32;
 extern fn sys_audio_refresh();
-extern fn sys_audio_poll_sink() -> bool;
 extern fn sys_audio_sink_vol() -> i32;
 extern fn sys_audio_sink_muted() -> bool;
 extern fn sys_audio_source_vol() -> i32;
@@ -216,7 +222,7 @@ extern fn sys_audio_set_default_source(id: i32);
 // D-Bus & Network & Bluetooth
 extern fn sys_dbus_init() -> i32;
 extern fn sys_dbus_shutdown();
-extern fn sys_dbus_dispatch() -> bool;
+extern fn sys_dbus_dispatch() -> i32;
 extern fn sys_net_refresh();
 extern fn sys_net_type() -> i32;
 extern fn sys_net_label() -> u64;

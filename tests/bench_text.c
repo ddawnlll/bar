@@ -21,7 +21,7 @@ int main(void) {
     enum { WIDTH = 2560, HEIGHT = 34, FRAMES = 3000 };
     static uint32_t pixels[WIDTH * HEIGHT];
     init_fonts();
-    assert(g_faces[0]);
+    assert(g_ft && select_face(0, 10, false));
     g_pix = pixels;
     g_dw = g_cx1 = WIDTH;
     g_dh = g_cy1 = HEIGHT;

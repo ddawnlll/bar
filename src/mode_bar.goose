@@ -54,6 +54,8 @@ struct BarState {
     tray_menu_idx: i32,
     // Hit boxes for bar
     hits: HitBox[..64],
+    tl_x: i32,
+    tl_rx: i32,
 }
 
 fn close_popup(st: BarState&) {
@@ -112,6 +114,84 @@ fn open_popup(st: BarState&, kind: i32, anchor_x: i32, anchor_right: bool) {
         bridge::wl_open_popup(anchor_x, margin_b, 220, ph, anchor_right, true);
     }
     bridge::wl_request_redraw(bridge::SURF_BAR);
+}
+
+fn draw_taskbar_items(st: BarState&, x: i32, rx: i32, pad_y: i32, btn_h: i32, text_y: i32, push_hits: bool) {
+    let th = st.th;
+    let tl_n = bridge::wl_toplevel_count();
+    let task_avail = rx - x;
+    if tl_n > 0 && task_avail > 40 {
+        var item_w = (task_avail - (tl_n - 1) * 4) / tl_n;
+        if item_w > 220 { item_w = 220; }
+        if item_w < 64 { item_w = 64; }
+        var tx = x;
+        for i in 0..tl_n {
+            if tx + 48 > rx { break; }
+            let draw_w = if tx + item_w > rx { rx - tx } else { item_w };
+            let title = bridge::cstr(bridge::wl_toplevel_title(i));
+            let app_id = bridge::cstr(bridge::wl_toplevel_app_id(i));
+            let tst = bridge::wl_toplevel_state(i);
+            let active = (tst & 1) != 0;
+            let minimized = (tst & 2) != 0;
+            let hov = util::in_rect(st.hover_x, st.hover_y, tx, pad_y, draw_w, btn_h);
+
+            if active {
+                bridge::wl_set_color(th.hover);
+                bridge::wl_fill_rounded(tx, pad_y, draw_w, btn_h, 2);
+                bridge::wl_set_color(th.accent);
+                bridge::wl_fill_rect(tx + 4, pad_y + btn_h - 2, draw_w - 8, 2);
+            } else if hov {
+                bridge::wl_set_color(th.surface);
+                bridge::wl_fill_rounded(tx, pad_y, draw_w, btn_h, 2);
+            }
+
+            if minimized {
+                bridge::wl_set_color(th.fg_muted);
+            } else if active {
+                bridge::wl_set_color(th.fg_bright);
+            } else {
+                bridge::wl_set_color(th.fg);
+            }
+
+            var lbl: u8[>..] = [];
+            if title.len > 0 {
+                if minimized { format(lbl, "[", title, "]"); } else { format(lbl, title); }
+            } else if app_id.len > 0 {
+                format(lbl, app_id);
+            } else {
+                format(lbl, "Window");
+            }
+            var text_x = tx + 8;
+            var text_w = draw_w - 16;
+            if st.show_icons && app_id.len > 0 && draw_w >= 44 {
+                let ic = bridge::sys_icon_for_app_id(app_id);
+                if ic >= 0 {
+                    bridge::wl_draw_icon(ic, tx + 6, pad_y + (btn_h - 16) / 2);
+                    text_x = tx + 26;
+                    text_w = draw_w - 32;
+                }
+            }
+            bridge::wl_draw_text(lbl, text_x, text_y, text_w, 0, st.font_size, active, 0);
+            if push_hits {
+                st.hits.push(HitBox { x: tx, y: pad_y, w: draw_w, h: btn_h, kind: 3, index: i });
+            }
+            tx += draw_w + 4;
+        }
+    }
+}
+
+fn draw_bar_taskbar(st: BarState&) {
+    if st.tl_rx <= st.tl_x { draw_bar(st); return; }
+    let h = bridge::wl_get_height(bridge::SURF_BAR);
+    if !bridge::wl_begin_draw_clip(bridge::SURF_BAR, st.tl_x, 0, st.tl_rx - st.tl_x, h) { return; }
+    let th = st.th;
+    bridge::wl_set_color(th.bg);
+    bridge::wl_fill_rect(st.tl_x, 1, st.tl_rx - st.tl_x, h - 1);
+    let pad_y: i32 = 4;
+    let btn_h: i32 = h - 8;
+    let text_y: i32 = (h - 14) / 2;
+    draw_taskbar_items(st, st.tl_x, st.tl_rx, pad_y, btn_h, text_y, false);
+    bridge::wl_end_draw(bridge::SURF_BAR);
 }
 
 fn draw_bar(st: BarState&) {
@@ -293,64 +373,9 @@ fn draw_bar(st: BarState&) {
     rx -= 6;
 
     // 4. Taskbar (running applications, text-first)
-    let tl_n = bridge::wl_toplevel_count();
-    let task_avail = rx - x;
-    if tl_n > 0 && task_avail > 40 {
-        var item_w = (task_avail - (tl_n - 1) * 4) / tl_n;
-        if item_w > 220 { item_w = 220; }
-        if item_w < 64 { item_w = 64; }
-        var tx = x;
-        for i in 0..tl_n {
-            if tx + 48 > rx { break; }
-            let draw_w = if tx + item_w > rx { rx - tx } else { item_w };
-            let title = bridge::cstr(bridge::wl_toplevel_title(i));
-            let app_id = bridge::cstr(bridge::wl_toplevel_app_id(i));
-            let tst = bridge::wl_toplevel_state(i);
-            let active = (tst & 1) != 0;
-            let minimized = (tst & 2) != 0;
-            let hov = util::in_rect(st.hover_x, st.hover_y, tx, pad_y, draw_w, btn_h);
-
-            if active {
-                bridge::wl_set_color(th.hover);
-                bridge::wl_fill_rounded(tx, pad_y, draw_w, btn_h, 2);
-                bridge::wl_set_color(th.accent);
-                bridge::wl_fill_rect(tx + 4, pad_y + btn_h - 2, draw_w - 8, 2);
-            } else if hov {
-                bridge::wl_set_color(th.surface);
-                bridge::wl_fill_rounded(tx, pad_y, draw_w, btn_h, 2);
-            }
-
-            if minimized {
-                bridge::wl_set_color(th.fg_muted);
-            } else if active {
-                bridge::wl_set_color(th.fg_bright);
-            } else {
-                bridge::wl_set_color(th.fg);
-            }
-
-            var lbl: u8[>..] = [];
-            if title.len > 0 {
-                if minimized { format(lbl, "[", title, "]"); } else { format(lbl, title); }
-            } else if app_id.len > 0 {
-                format(lbl, app_id);
-            } else {
-                format(lbl, "Window");
-            }
-            var text_x = tx + 8;
-            var text_w = draw_w - 16;
-            if st.show_icons && app_id.len > 0 && draw_w >= 44 {
-                let ic = bridge::sys_icon_for_app_id(app_id);
-                if ic >= 0 {
-                    bridge::wl_draw_icon(ic, tx + 6, pad_y + (btn_h - 16) / 2);
-                    text_x = tx + 26;
-                    text_w = draw_w - 32;
-                }
-            }
-            bridge::wl_draw_text(lbl, text_x, text_y, text_w, 0, st.font_size, active, 0);
-            st.hits.push(HitBox { x: tx, y: pad_y, w: draw_w, h: btn_h, kind: 3, index: i });
-            tx += draw_w + 4;
-        }
-    }
+    st.tl_x = x;
+    st.tl_rx = rx;
+    draw_taskbar_items(st, x, rx, pad_y, btn_h, text_y, true);
 
     // 5. Draw right-side controls
     // System Tray items
@@ -1121,6 +1146,8 @@ fn run(edge_top: i32) {
     if dbus_fd >= 0 { bridge::wl_set_extra_fd(dbus_fd); }
     let tray_fd = bridge::sys_tray_init();
     if tray_fd >= 0 { bridge::wl_set_extra_fd2(tray_fd); }
+    let audio_fd = bridge::sys_audio_init();
+    if audio_fd >= 0 { bridge::wl_set_extra_fd3(audio_fd); }
 
     var st = default<BarState>();
     st.theme_id = bridge::sys_cfg_read_theme();
@@ -1140,7 +1167,7 @@ fn run(edge_top: i32) {
     bridge::sys_get_time(st.time);
     bridge::sys_mem_info(st.mem);
     bridge::sys_battery_info(st.bat);
-    bridge::sys_audio_refresh();
+    if audio_fd < 0 { bridge::sys_audio_refresh(); }
     bridge::sys_net_refresh();
     bridge::sys_bt_refresh();
     st.last_min = st.time.min;
@@ -1167,7 +1194,10 @@ fn run(edge_top: i32) {
                 running = false;
             }
         } else if ev.kind == bridge::EV_REDRAW {
-            if ev.surface == bridge::SURF_BAR { draw_bar(st); }
+            if ev.surface == bridge::SURF_BAR {
+                if ev.delta == 1 && st.tl_rx > st.tl_x { draw_bar_taskbar(st); }
+                else { draw_bar(st); }
+            }
             else if ev.surface == bridge::SURF_POPUP { draw_popup(st); }
         } else if ev.kind == bridge::EV_SIGNAL {
             st.theme_id = bridge::sys_cfg_read_theme();
@@ -1181,9 +1211,10 @@ fn run(edge_top: i32) {
             draw_bar(st);
             if st.popup == POP_VOLUME { draw_popup(st); }
         } else if ev.kind == bridge::EV_DBUS {
-            if bridge::sys_dbus_dispatch() {
-                bridge::sys_net_refresh();
-                bridge::sys_bt_refresh();
+            let mask = bridge::sys_dbus_dispatch();
+            if mask != 0 {
+                if (mask & 1) != 0 { bridge::sys_net_refresh(); }
+                if (mask & 2) != 0 { bridge::sys_bt_refresh(); }
                 draw_bar(st);
                 if st.popup == POP_NET { draw_popup(st); }
             }
@@ -1191,18 +1222,22 @@ fn run(edge_top: i32) {
             if bridge::sys_tray_dispatch() {
                 draw_bar(st);
             }
+        } else if ev.kind == bridge::EV_AUDIO {
+            if bridge::sys_audio_dispatch() {
+                draw_bar(st);
+                if st.popup == POP_VOLUME { draw_popup(st); }
+            }
+            if bridge::sys_audio_fd() < 0 { bridge::wl_set_extra_fd3(-1); }
         } else if ev.kind == bridge::EV_TIMER {
             bridge::sys_get_time(st.time);
             bridge::sys_mem_info(st.mem);
             let old_bat = st.bat.pct;
             let old_chg = st.bat.charging;
             if st.bat.present { bridge::sys_battery_info(st.bat); }
-            let vol_changed = bridge::sys_audio_poll_sink();
-            if st.time.min != st.last_min || st.mem.used_pct != st.last_mem_pct || st.bat.pct != old_bat || st.bat.charging != old_chg || vol_changed {
+            if st.time.min != st.last_min || st.mem.used_pct != st.last_mem_pct || st.bat.pct != old_bat || st.bat.charging != old_chg {
                 st.last_min = st.time.min;
                 st.last_mem_pct = st.mem.used_pct;
                 draw_bar(st);
-                if vol_changed && st.popup == POP_VOLUME { draw_popup(st); }
             }
         } else if ev.kind == bridge::EV_POINTER_MOVE {
             if ev.surface == bridge::SURF_BAR {
@@ -1294,6 +1329,7 @@ fn run(edge_top: i32) {
     }
 
     bridge::sys_tray_shutdown();
+    bridge::sys_audio_shutdown();
     bridge::sys_dbus_shutdown();
     bridge::wl_shutdown();
 }

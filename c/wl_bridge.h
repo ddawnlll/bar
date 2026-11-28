@@ -30,6 +30,7 @@ typedef struct {
 #define EV_DBUS          14
 #define EV_SIGUSR2       15
 #define EV_TRAY          16
+#define EV_AUDIO         17
 
 /* Pointer buttons */
 #define BTN_LEFT   272
@@ -68,6 +69,7 @@ bool wl_init(bool need_toplevel, bool need_workspace, bool need_output);
 void wl_shutdown(void);
 void wl_set_extra_fd(int32_t fd);
 void wl_set_extra_fd2(int32_t fd);
+void wl_set_extra_fd3(int32_t fd);
 int32_t wl_poll_event(wl_event_t *ev, int32_t timeout_ms);
 void wl_request_redraw(int32_t surface);
 int32_t wl_get_width(int32_t surface);
@@ -84,6 +86,7 @@ bool wl_create_window(gs_str_t title, gs_str_t app_id, int32_t w, int32_t h);
 
 /* Drawing (Direct ARGB32 + FreeType2 on SHM buffer) */
 bool wl_begin_draw(int32_t surface);
+bool wl_begin_draw_clip(int32_t surface, int32_t x, int32_t y, int32_t w, int32_t h);
 void wl_end_draw(int32_t surface);
 void wl_set_color(uint32_t rgba);
 void wl_fill_rect(int32_t x, int32_t y, int32_t w, int32_t h);
