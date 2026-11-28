@@ -24,8 +24,6 @@ typedef struct {
 #define EV_SCROLL        6
 #define EV_KEY           7
 #define EV_CLOSE         8
-#define EV_TOPLEVEL      9
-#define EV_WORKSPACE     10
 #define EV_OUTPUT        11
 #define EV_TIMER         12
 #define EV_SIGNAL        13

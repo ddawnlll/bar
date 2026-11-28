@@ -3,6 +3,8 @@ import src.mode_bar;
 import src.mode_monitor;
 import src.mode_settings;
 
+let VERSION = "0.1.1";
+
 fn main() {
     let a = args();
     var mode: i32 = 0; // 0=bar, 1=monitor, 2=settings
@@ -15,8 +17,11 @@ fn main() {
             mode = 2;
         } else if a[i] == "--top" {
             edge_top = 1;
+        } else if a[i] == "-V" || a[i] == "--version" {
+            print(VERSION);
+            exit(0);
         } else if a[i] == "-h" || a[i] == "--help" {
-            print("usage: bar [monitor | settings] [--top]");
+            print("usage: bar [monitor | settings] [--top] [--version]");
             exit(0);
         }
     }

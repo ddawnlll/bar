@@ -1169,8 +1169,6 @@ fn run(edge_top: i32) {
         } else if ev.kind == bridge::EV_REDRAW {
             if ev.surface == bridge::SURF_BAR { draw_bar(st); }
             else if ev.surface == bridge::SURF_POPUP { draw_popup(st); }
-        } else if ev.kind == bridge::EV_TOPLEVEL || ev.kind == bridge::EV_WORKSPACE {
-            draw_bar(st);
         } else if ev.kind == bridge::EV_SIGNAL {
             st.theme_id = bridge::sys_cfg_read_theme();
             st.th = theme::load_active_theme();
