@@ -12,6 +12,12 @@ Website: <https://ddawnlll.github.io/bar/>
 
 ![bar running at the bottom of a 2560x1440 labwc desktop](docs/img/bar.png)
 
+### Mini panel (`bar mini`)
+
+![bar mini top strip on sway: workspace numbers on the left, RAM/disk/net/layout/clock status on the right](docs/img/mini.png)
+
+The 24 px strip above is the full bar: workspace numbers left (focused highlighted), one right-aligned status line (`RAM … GiB avail | / … avail | Net down … up … | Layout … | date time`) built in-process from `/proc` with zero subprocesses.
+
 ### Activity Monitor (`bar monitor`)
 
 ![Activity Monitor showing CPU, memory, swap, disk, network IO, and process list](docs/img/monitor.png)
@@ -38,7 +44,7 @@ All three modes ship in one `bar` executable (~328 KB unstripped):
 - **Mini panel (`bar mini`)**
   - A deliberately tiny alternative panel for people who want a swaybar-style strip, not a desktop shell: 20 px top bar (configurable), workspace numbers on the left, and one right-aligned status line on the right (`RAM … GiB avail | / … avail | Net down … up … | Layout … | date time`).
   - No launcher, taskbar, tray, popups, D-Bus or audio — it binds only `wayland-client` + `ext-workspace-v1`, loads one mono font, and wakes once per second to re-read `/proc` (zero subprocesses, redraws only when the text changes).
-  - Measured on Void Linux / sway 1.12 (nested headless): RSS 6.6 MiB, **PSS 1.3 MiB**, private dirty 0.7 MiB, and flat under 1 workspace switch/s for 120 s (heap unchanged). Segments and colours are configured with `mini_*` keys in `~/.config/bar/config` (see Configuration); `SIGUSR1` reloads them live.
+  - Measured on Void Linux / sway 1.12 (nested headless): RSS 6.6 MiB, **PSS 1.3 MiB**, private dirty 0.7 MiB, and flat under 1 workspace switch/s for 120 s (heap unchanged); in a live 2560x1440 sway session at 24 px: PSS 1.77 MiB. By comparison swaybar (1.12) starts at PSS 3.0–3.8 MiB and its heap grows ~48 KiB per workspace-focus event, reaching 31 MiB RSS within 16 minutes of active use in our test (swaywm/sway#9572). Segments and colours are configured with `mini_*` keys in `~/.config/bar/config` (see Configuration); `SIGUSR1` reloads them live.
 - **Activity Monitor (`bar monitor`)**
   - Live CPU and memory history graphs sampled from `/proc/stat` and `/proc/meminfo`.
   - Swap, disk read/write throughput (`/proc/diskstats`), and network RX/TX throughput (`/proc/net/dev`).
@@ -131,6 +137,24 @@ bar settings   # Open Settings window
 bar --help     # Print usage
 ```
 
+### sway Integration (mini as swaybar replacement)
+
+Sway `execvp`s `swaybar_command` as a single token and appends `-b <bar-id>` (which `bar` ignores), so point it at a one-line wrapper script:
+
+```sh
+#!/bin/sh
+exec /home/you/.local/bin/bar mini "$@"
+```
+
+```ini
+# ~/.config/sway/config
+bar {
+    swaybar_command /home/you/.local/bin/bar-mini
+}
+```
+
+Then `swaymsg reload`. Mini draws its own strip (top by default) and ignores swaybar config/status commands; appearance lives in `~/.config/bar/config` (`mini_*` keys). On reload sway kills the old bar client and mini exits cleanly and respawns.
+
 ### labwc Integration
 
 In `~/.config/labwc/autostart`:
@@ -194,7 +218,7 @@ Measured on CachyOS (Linux `7.3.6-3-cachyos`), `labwc 0.20.3` (`wlroots 0.20.2`)
 
 | Metric | `bar` (panel) | `bar monitor` | `bar settings` |
 | --- | --- | --- | --- |
-| Binary size (shared executable) | 296 KB (302,672 B) | same binary | same binary |
+| Binary size (release executable, v0.2.0) | 241 KiB (246,696 B) | same binary | same binary |
 | RSS (`/proc/$PID/smaps_rollup`) | 10.3 MB | 10.8 MB | 12.1 MB |
 | PSS (`/proc/$PID/smaps_rollup`) | 2.6 MB | 2.7 MB | 3.3 MB |
 | Private dirty memory | 1.4 MB | 1.1 MB | 1.1 MB |
@@ -203,14 +227,28 @@ Measured on CachyOS (Linux `7.3.6-3-cachyos`), `labwc 0.20.3` (`wlroots 0.20.2`)
 
 Startup time was measured from `exec` until `org.kde.StatusNotifierWatcher` became owned on the session D-Bus (which runs after Wayland connection, FreeType font load, layer-shell surface creation, and system D-Bus setup). Individual runs: `3.5, 5.1, 3.5, 3.4, 3.6 ms`.
 
+### `bar mini` vs `swaybar` (measured on Void Linux / sway 1.12)
+
+Measured 2026-12-28 via `/proc/$PID/smaps_rollup` (mini in a nested headless sway at the default 20 px; swaybar live at 2560x1440). swaybar heap growth is from a controlled nested test (120 workspace switches at 1/s, linear fit R²=1.0000) — see swaywm/sway#9572.
+
+| Metric | `bar mini` | `swaybar` 1.12 |
+| --- | --- | --- |
+| PSS (fresh) | 1.35 MiB (1.77 MiB in a live 24 px session) | 3.0–3.8 MiB |
+| RSS (fresh) | 6.5 MiB | 12.9–13.5 MiB |
+| Private dirty (fresh) | 0.71 MiB | 2.46 MiB |
+| Heap growth per workspace switch | 0 (flat over 120 switches) | ~48 KiB/switch, unbounded (31 MiB RSS after ~16 min of active use) |
+| Status updates | in-process `/proc` reads, 0 subprocesses | external `status_command` script (our test script forked ~10 helpers/s; persistent subtree PSS 0.42 MiB) |
+| Threads | 1 | 2 |
+
 ## Architecture
 
 ```text
-bar.goose                CLI entrypoint (bar | monitor | settings)
+bar.goose                CLI entrypoint (bar | mini | monitor | settings)
 bar.build                Goose C-interop build manifest
 src/
   bridge.goose           Extern declarations for wl_bridge and sys_bridge
   mode_bar.goose         Panel layout, popups (launcher, audio, net/bt, calendar, power, tray)
+  mode_mini.goose        Mini strip panel (workspaces + one status line, no D-Bus/tray/audio)
   mode_monitor.goose     Activity Monitor UI and process table
   mode_settings.goose    Settings UI (6 tabs)
   theme.goose            4 warm color palettes

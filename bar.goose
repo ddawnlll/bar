@@ -4,7 +4,7 @@ import src.mode_mini;
 import src.mode_monitor;
 import src.mode_settings;
 
-let VERSION = "0.1.3";
+let VERSION = "0.2.0";
 
 fn main() {
     let a = args();

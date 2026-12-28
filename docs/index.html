@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>bar - Native Wayland panel, activity monitor, and settings</title>
-  <meta name="description" content="A 233 KiB single-binary Wayland panel, activity monitor, and settings utility written in Goose and C. Zero GTK, Cairo, or Pango.">
+  <meta name="description" content="A 241 KiB single-binary Wayland panel, activity monitor, settings utility, and 1.3 MiB PSS mini strip panel written in Goose and C. Zero GTK, Cairo, or Pango.">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -12,7 +12,7 @@
     <div class="title-row">
       <div class="brand">
         <h1>bar</h1>
-        <span class="badge">v0.1.3</span>
+        <span class="badge">v0.2.0</span>
       </div>
       <nav aria-label="Primary">
         <a href="#compare">Why bar</a>
@@ -26,7 +26,7 @@
     </div>
 
     <p class="hero-lead">
-      A native Wayland desktop bar, activity monitor, and settings utility in one <strong>233 KiB</strong> binary.
+      A native Wayland desktop bar, activity monitor, settings utility, and mini strip panel in one <strong>241 KiB</strong> binary.
     </p>
     <p class="hero-sub">
       Renders directly into Wayland shared-memory ARGB32 buffers with FreeType2 and a bounded glyph cache.
@@ -36,7 +36,7 @@
     <div class="cta-row">
       <a class="btn btn-primary" href="#install">Build &amp; Install</a>
       <a class="btn" href="#compare">See Benchmarks vs Other Bars</a>
-      <a class="btn" href="https://github.com/ddawnlll/bar/releases/tag/v0.1.3">Release v0.1.3</a>
+      <a class="btn" href="https://github.com/ddawnlll/bar/releases/tag/v0.2.0">Release v0.2.0</a>
     </div>
 
     <div class="kpi-grid">
@@ -56,9 +56,9 @@
         <div class="kpi-sub">0.200% under 100 Hz title churn</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-val">233 KiB</div>
+        <div class="kpi-val">241 KiB</div>
         <div class="kpi-label">All-in-One Binary</div>
-        <div class="kpi-sub">Panel + Monitor + Settings + Tray</div>
+        <div class="kpi-sub">Panel + Mini + Monitor + Settings + Tray</div>
       </div>
     </div>
   </header>
@@ -71,14 +71,14 @@
         <code>bar</code> skips the toolkit stack completely and talks directly to Wayland, FreeType2, and D-Bus.
       </p>
 
-      <h3>Measured Footprint: bar v0.1.3 vs sfwbar, Waybar &amp; swaybar</h3>
+      <h3>Measured Footprint: bar v0.2.0 vs sfwbar, Waybar &amp; swaybar</h3>
       <p class="note">
         Runtime memory and DSOs measured live on CachyOS / labwc via <code>/proc/$PID/smaps_rollup</code> and <code>ldd</code>;
         package footprint from CachyOS <code>pacman -Si</code>.
       </p>
 
       <div class="svg-card">
-        <svg viewBox="0 0 880 250" role="img" aria-label="Bar chart comparing installed footprint and dependency count of bar v0.1.3 versus sfwbar, waybar, and swaybar">
+        <svg viewBox="0 0 880 250" role="img" aria-label="Bar chart comparing installed footprint and dependency count of bar v0.2.0 versus sfwbar, waybar, and swaybar">
           <defs>
             <linearGradient id="grad-bar" x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stop-color="#d8a657"/>
@@ -88,10 +88,10 @@
           <text x="16" y="24" fill="#f4eada" font-family="IBM Plex Sans, sans-serif" font-size="14" font-weight="600">Installed Footprint (KiB) — bar vs sfwbar vs Waybar vs swaybar (Lower is Better)</text>
           <text x="864" y="24" text-anchor="end" fill="#a3b18a" font-family="IBM Plex Mono, monospace" font-size="12" font-weight="600">16.8x smaller than Waybar</text>
 
-          <!-- bar v0.1.3: 233 KiB -->
-          <text x="16" y="66" fill="#f4eada" font-family="IBM Plex Mono, monospace" font-size="12" font-weight="600">bar v0.1.3</text>
+          <!-- bar v0.2.0: 241 KiB -->
+          <text x="16" y="66" fill="#f4eada" font-family="IBM Plex Mono, monospace" font-size="12" font-weight="600">bar v0.2.0</text>
           <rect x="145" y="51" width="24" height="22" rx="2" fill="url(#grad-bar)"/>
-          <text x="177" y="66" fill="#d8a657" font-family="IBM Plex Mono, monospace" font-size="12" font-weight="700">233 KiB (6 direct libs, 16 DSOs, 2.64 MiB PSS)</text>
+          <text x="177" y="66" fill="#d8a657" font-family="IBM Plex Mono, monospace" font-size="12" font-weight="700">241 KiB (6 direct libs, 16 DSOs, 2.64 MiB PSS panel / 1.3 MiB PSS mini)</text>
 
           <!-- sfwbar: 1,282 KiB -->
           <text x="16" y="108" fill="#dcd7ba" font-family="IBM Plex Mono, monospace" font-size="12">sfwbar</text>
@@ -113,10 +113,10 @@
       </div>
 
       <div class="svg-card">
-        <svg viewBox="0 0 880 300" role="img" aria-label="Grouped bar chart comparing live memory and shared library count of bar v0.1.3 versus sfwbar">
+        <svg viewBox="0 0 880 300" role="img" aria-label="Grouped bar chart comparing live memory and shared library count of bar v0.2.0 versus sfwbar">
           <text x="16" y="24" fill="#f4eada" font-family="IBM Plex Sans, sans-serif" font-size="14" font-weight="600">Live Runtime Memory (MB) &amp; Shared Libraries (DSOs) — Lower is Better</text>
           <rect x="610" y="12" width="14" height="14" rx="2" fill="url(#grad-bar)"/>
-          <text x="630" y="24" fill="#f4eada" font-family="IBM Plex Mono, monospace" font-size="12">bar v0.1.3</text>
+          <text x="630" y="24" fill="#f4eada" font-family="IBM Plex Mono, monospace" font-size="12">bar v0.2.0</text>
           <rect x="728" y="12" width="14" height="14" rx="2" fill="#6b6255"/>
           <text x="748" y="24" fill="#a69d8f" font-family="IBM Plex Mono, monospace" font-size="12">sfwbar (GTK3)</text>
 
@@ -186,7 +186,7 @@
           <thead>
             <tr>
               <th>Metric (<code>smaps_rollup</code> / <code>ldd</code>)</th>
-              <th class="col-bar">bar v0.1.3</th>
+              <th class="col-bar">bar v0.2.0</th>
               <th>sfwbar (GTK3)</th>
               <th>Reduction</th>
             </tr>
@@ -215,6 +215,56 @@
               <td class="col-bar num">16 DSOs</td>
               <td class="num">73 DSOs</td>
               <td class="num"><span class="pill pill-yes">4.6x fewer</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3><code>bar mini</code> vs <code>swaybar</code>: the Thin Strip, Measured Live</h3>
+      <p class="note">
+        <code>bar mini</code> is a swaybar-style strip (workspaces left, one status line right) with no launcher, taskbar, tray, D-Bus or audio.
+        Measured on Void Linux / sway 1.12 (2560x1440, 2026-12-28) via <code>/proc/$PID/smaps_rollup</code>;
+        swaybar heap growth from a controlled nested test — 120 workspace switches at 1/s, linear fit R<sup>2</sup>=1.0000 (<a href="https://github.com/swaywm/sway/issues/9572">swaywm/sway#9572</a>).
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Metric</th>
+              <th class="col-bar"><code>bar mini</code></th>
+              <th><code>swaybar</code> 1.12</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>PSS (fresh)</td>
+              <td class="col-bar num">1,385 kB (1.35 MiB; 1.77 MiB live at 24 px)</td>
+              <td class="num">3.0–3.8 MiB</td>
+            </tr>
+            <tr>
+              <td>RSS (fresh)</td>
+              <td class="col-bar num">6,656 kB (6.5 MiB)</td>
+              <td class="num">12.9–13.5 MiB</td>
+            </tr>
+            <tr>
+              <td>Private dirty (fresh)</td>
+              <td class="col-bar num">732 kB (0.71 MiB)</td>
+              <td class="num">2.46 MiB</td>
+            </tr>
+            <tr>
+              <td>Heap growth per workspace switch</td>
+              <td class="col-bar num"><span class="pill pill-yes">0 — flat over 120 switches</span></td>
+              <td class="num">~48 KiB/switch, unbounded (31 MiB RSS after ~16 min active use)</td>
+            </tr>
+            <tr>
+              <td>Status updates</td>
+              <td class="col-bar num">in-process <code>/proc</code> reads, 0 subprocesses</td>
+              <td class="num">external <code>status_command</code> script (~10 forks/s in our test script; persistent subtree PSS 0.42 MiB)</td>
+            </tr>
+            <tr>
+              <td>Threads</td>
+              <td class="col-bar num">1</td>
+              <td class="num">2</td>
             </tr>
           </tbody>
         </table>
@@ -387,6 +437,15 @@
               <td>Wayland SHM + fcft</td>
             </tr>
             <tr>
+              <td>Mini Strip Mode (<code>bar mini</code>)</td>
+              <td class="col-bar"><span class="pill pill-yes">1.3 MiB PSS</span></td>
+              <td>Module</td>
+              <td>Widget</td>
+              <td>Text-only strip</td>
+              <td>Custom code</td>
+              <td>Module</td>
+            </tr>
+            <tr>
               <td>Compositor Scope</td>
               <td class="col-bar"><span class="pill pill-yes">Any wlroots</span></td>
               <td><span class="pill pill-yes">Any wlroots</span></td>
@@ -452,6 +511,11 @@
         <figcaption><code>bar</code> anchored at the bottom of a 2560x1440 labwc desktop (34 px height, Tao Dark theme).</figcaption>
       </figure>
 
+      <figure>
+        <img src="img/mini.png" alt="bar mini 24 px top strip on sway showing workspace numbers 2, 3, 1, 4, 5 on the left and RAM available, disk available, network rates, keyboard layout, and date time on the right." width="2560" height="24">
+        <figcaption><code>bar mini</code> on sway 1.12 (24 px strip, full bar shown): workspace numbers left, one status line right — RAM/disk/net/layout/clock from <code>/proc</code>, zero subprocesses, 1.3 MiB PSS.</figcaption>
+      </figure>
+
       <div class="shots-pair">
         <figure>
           <img src="img/monitor.png" alt="Activity Monitor window displaying CPU and memory graphs, swap, disk and network throughput, search box, Terminate and Kill buttons, and a process table." width="762" height="604">
@@ -468,6 +532,7 @@
       <h2>Implemented Features</h2>
       <ul>
         <li><strong>Panel (<code>bar</code>, <code>bar --top</code>):</strong> searchable <code>.desktop</code> launcher with app icons, <code>ext-workspace-v1</code> workspaces, <code>wlr-foreign-toplevel-management</code> taskbar with app icons, built-in <code>StatusNotifierWatcher</code> system tray with SNI icons and native <code>com.canonical.dbusmenu</code> popups, PipeWire/WirePlumber volume popup with 5-second sink polling, NetworkManager and BlueZ popup, battery status, monthly calendar, and <code>login1</code> power menu.</li>
+        <li><strong>Mini Panel (<code>bar mini</code>, <code>bar mini --bottom</code>):</strong> swaybar-style strip — workspace numbers with click/scroll switching, right-aligned RAM/disk/network/keyboard-layout/clock status built in-process from <code>/proc</code> (zero subprocesses, 1 s tick, redraw-on-change), configurable height, font size, segments and colours via <code>mini_*</code> keys in <code>~/.config/bar/config</code>. Binds only <code>wayland-client</code> + <code>ext-workspace-v1</code> (no D-Bus, tray, audio or toplevels): 1.3 MiB PSS, heap flat under workspace switching. Usable as a drop-in <code>swaybar_command</code> on sway.</li>
         <li><strong>Activity Monitor (<code>bar monitor</code>):</strong> live CPU and memory graphs, swap, disk and network IO rates, filterable and sortable process table, and <code>SIGTERM</code> / <code>SIGKILL</code> actions.</li>
         <li><strong>Settings (<code>bar settings</code>):</strong> Display modes and scaling, Audio devices and levels, Network and Bluetooth, Input and keyboard shortcuts, Appearance (icons, bar position, height, font size, <code>swaybg</code> wallpaper), Themes (8 pre-defined palettes plus a custom <code>~/.config/bar/themes/</code> editor), and Power actions.</li>
       </ul>
@@ -493,7 +558,7 @@ sudo pacman -S wayland freetype2 libpng libxkbcommon dbus
 # Clone, build, and install
 git clone https://github.com/ddawnlll/bar.git
 cd bar
-make install   # builds stripped release binary (233 KiB) to ~/.local/bin/bar</code></pre>
+make install   # builds stripped release binary (241 KiB) to ~/.local/bin/bar</code></pre>
       <p class="note">
         Optional runtime tools used by specific controls: <code>wpctl</code> (audio), <code>nmcli</code> (Wi-Fi),
         <code>bluetoothctl</code> (Bluetooth), <code>swaylock</code> (lock), <code>swaybg</code> (wallpaper), and <code>wlr-randr</code> (startup display mode).
@@ -517,10 +582,10 @@ make install   # builds stripped release binary (233 KiB) to ~/.local/bin/bar</c
           </thead>
           <tbody>
             <tr>
-              <td>Executable size (shared binary)</td>
-              <td class="num">233 KiB</td>
-              <td class="num">233 KiB</td>
-              <td class="num">233 KiB</td>
+              <td>Executable size (shared binary, v0.2.0)</td>
+              <td class="num">241 KiB</td>
+              <td class="num">241 KiB</td>
+              <td class="num">241 KiB</td>
             </tr>
             <tr>
               <td>RSS (<code>smaps_rollup</code>)</td>
@@ -558,6 +623,7 @@ make install   # builds stripped release binary (233 KiB) to ~/.local/bin/bar</c
       <p class="note">
         The panel sleeps in a single <code>poll()</code> loop over the Wayland, System D-Bus, and Session D-Bus file descriptors,
         waking on events and a monotonic 5-second timer for clock, memory, battery, and audio sink volume updates.
+        Mini (<code>bar mini</code>) instead binds only Wayland + <code>ext-workspace-v1</code> with a 1-second timer and no D-Bus at all — see the measured mini-vs-swaybar table above (Void Linux / sway 1.12); panel/monitor/settings rows above are the CachyOS/labwc session.
       </p>
     </section>
 
@@ -565,9 +631,15 @@ make install   # builds stripped release binary (233 KiB) to ~/.local/bin/bar</c
       <h2>Usage and Configuration</h2>
       <pre><code>bar            # Bottom panel (default)
 bar --top      # Top panel
+bar mini       # Mini strip panel (top by default, --bottom flips)
 bar monitor    # Activity Monitor
 bar settings   # Settings
 bar --version  # Print version</code></pre>
+      <p>
+        On sway, mini can replace swaybar via a one-line wrapper as <code>swaybar_command</code>:
+        <code>exec ~/.local/bin/bar mini "$@"</code> in a script, then <code>swaybar_command /path/to/wrapper</code> in the sway config and <code>swaymsg reload</code>.
+        Mini appearance lives in <code>~/.config/bar/config</code> (<code>mini_height</code>, <code>mini_font_size</code>, per-segment toggles, and colours); <code>pkill -USR1 -x bar</code> reloads colours/segments/font live.
+      </p>
       <p>
         Start the panel from <code>~/.config/labwc/autostart</code> with <code>bar &gt;/dev/null 2&gt;&amp;1 &amp;</code>.
         Settings and theme selection are stored in <code>~/.config/bar/config</code> and editable via <code>bar settings</code>.
@@ -588,6 +660,16 @@ bar --version  # Print version</code></pre>
         Tagged releases and source archives are published on
         <a href="https://github.com/ddawnlll/bar/releases">GitHub Releases</a>.
       </p>
+
+      <div class="release-card">
+        <h3>v0.2.0 — bar mini</h3>
+        <ul>
+          <li><strong><code>bar mini</code>:</strong> new swaybar-style mini panel — thin top strip (20 px default, configurable), workspace numbers left, one right-aligned status line (RAM/disk/net/layout/clock) built in-process from <code>/proc</code> with zero subprocesses. Binds only <code>wayland-client</code> + <code>ext-workspace-v1</code>: <strong>1.3 MiB PSS</strong> measured on sway 1.12, heap flat under workspace switching (swaybar grows ~48 KiB/switch — <a href="https://github.com/swaywm/sway/issues/9572">swaywm/sway#9572</a>). Segments, colours, height and font size via <code>mini_*</code> config keys; drop-in <code>swaybar_command</code> wrapper for sway.</li>
+          <li><strong>Mini net-rate fix:</strong> bursts of sub-50 ms re-samples no longer clobber computed rates with <code>0 B/s</code> — mini refreshes only on its 1 s timer and <code>sys_io_sample</code> keeps previous rates/baseline on too-soon calls.</li>
+          <li><strong>Disconnect fix:</strong> <code>wl_poll_event</code> now returns <code>EV_CLOSE</code> when the compositor disconnects the client instead of spinning at 100% CPU as a ghost process after e.g. a sway reload.</li>
+          <li><strong>Release binary:</strong> 241 KiB (246,696 B) via <code>make install</code>.</li>
+        </ul>
+      </div>
 
       <div class="release-card">
         <h3>v0.1.3</h3>
