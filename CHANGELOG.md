@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Add `bar mini`: a swaybar-style mini panel (20 px top bar, workspace numbers left, one status line right) that binds only `wayland-client` + `ext-workspace-v1` — no D-Bus, tray, audio, launcher or taskbar. Status (`RAM … avail | / … avail | Net down/up … | Layout … | date time`) is built in-process from `/proc` and `statvfs` with zero subprocesses, refreshing once per second and redrawing only on change. Segments, colours, height and font size are configurable via `mini_*` keys in `~/.config/bar/config` (`SIGUSR1` reloads live). Measured on sway 1.12: RSS 6.6 MiB, PSS 1.3 MiB, heap flat under workspace switching (unlike swaybar, whose heap grows ~48 KiB per workspace-focus event — see swaywm/sway#9572).
+- Fix mini net rates stuck at `0 B/s`: mini refreshed on `got <= 0` poll returns, which arrive in bursts, and each burst re-sample within 50 ms clobbered the computed rates in `sys_io_sample`. Mini now refreshes only on `EV_TIMER`, and `sys_io_sample` keeps previous rates (and its baseline) when called again within 50 ms.
+- Fix `wl_poll_event` spinning at 100% CPU after the compositor disconnects the client (e.g. sway reload destroying the old bar client): return `EV_CLOSE` on prepare-read failure and on `POLLHUP`/`POLLERR` so panel/mini/monitor exit cleanly instead of leaving a ghost process after reload.
 
 ## 0.1.3
 

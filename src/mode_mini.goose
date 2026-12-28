@@ -258,10 +258,9 @@ fn run(edge_top: i32) {
     var running = true;
     while running {
         let got = bridge::wl_poll_event(ev, 1000);
-        if got <= 0 {
-            refresh(st);
-            continue;
-        }
+        // Not got<=0: poll returns 0 in bursts for internal Wayland events,
+        // and re-sampling then clobbers the net rates (see sys_io_sample).
+        if got <= 0 { continue; }
         if ev.kind == bridge::EV_TIMER {
             refresh(st);
         } else if ev.kind == bridge::EV_REDRAW {

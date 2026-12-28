@@ -1016,7 +1016,13 @@ int32_t wl_poll_event(wl_event_t *ev, int32_t timeout_ms) {
     }
 
     while (wl_display_prepare_read(g_display) != 0) {
-        wl_display_dispatch_pending(g_display);
+        if (wl_display_dispatch_pending(g_display) < 0) {
+            /* Compositor disconnected us (e.g. sway reload destroys the
+             * old bar client). Without this the loop spins at 100% CPU. */
+            ev->kind = EV_CLOSE;
+            ev->surface = -1;
+            return 1;
+        }
         if (pop_event(ev)) return 1;
         if (pop_redraw(ev)) return 1;
     }
@@ -1063,6 +1069,11 @@ int32_t wl_poll_event(wl_event_t *ev, int32_t timeout_ms) {
         if (wait_ms < 0 || remaining < wait_ms) wait_ms = (int)remaining;
     }
     int r = poll(pfds, (nfds_t)nfds, wait_ms);
+    if (r > 0 && (pfds[0].revents & (POLLHUP | POLLERR))) {
+        ev->kind = EV_CLOSE;
+        ev->surface = -1;
+        return 1;
+    }
     if (r > 0 && (pfds[0].revents & POLLIN)) {
         wl_display_read_events(g_display);
         wl_display_dispatch_pending(g_display);

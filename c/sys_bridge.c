@@ -136,7 +136,6 @@ static struct timespec g_prev_io_ts = {0};
 static bool g_io_init = false;
 
 void sys_io_sample(sys_io_t *io) {
-    memset(io, 0, sizeof(*io));
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
     uint64_t dr = 0, dw = 0, nr = 0, nt = 0;
@@ -180,18 +179,27 @@ void sys_io_sample(sys_io_t *io) {
         fclose(f);
     }
 
-    if (g_io_init) {
-        double dt = (now.tv_sec - g_prev_io_ts.tv_sec) + (now.tv_nsec - g_prev_io_ts.tv_nsec) / 1e9;
-        if (dt > 0.05) {
-            io->disk_read_kbs = ((double)(dr - g_prev_dr) * 0.5) / dt;
-            io->disk_write_kbs = ((double)(dw - g_prev_dw) * 0.5) / dt;
-            io->net_rx_kbs = ((double)(nr - g_prev_nr) / 1024.0) / dt;
-            io->net_tx_kbs = ((double)(nt - g_prev_nt) / 1024.0) / dt;
-        }
+    if (!g_io_init) {
+        memset(io, 0, sizeof(*io));
+        g_prev_dr = dr; g_prev_dw = dw; g_prev_nr = nr; g_prev_nt = nt;
+        g_prev_io_ts = now;
+        g_io_init = true;
+        return;
     }
+    double dt = (now.tv_sec - g_prev_io_ts.tv_sec) + (now.tv_nsec - g_prev_io_ts.tv_nsec) / 1e9;
+    if (dt <= 0.05) {
+        /* Too soon: keep the previous rates in *io and the previous
+         * baseline untouched. Updating the baseline here would make a
+         * burst of sub-50ms calls permanently clobber computed rates
+         * with zeros (mini refreshes on poll returns). */
+        return;
+    }
+    io->disk_read_kbs = ((double)(dr - g_prev_dr) * 0.5) / dt;
+    io->disk_write_kbs = ((double)(dw - g_prev_dw) * 0.5) / dt;
+    io->net_rx_kbs = ((double)(nr - g_prev_nr) / 1024.0) / dt;
+    io->net_tx_kbs = ((double)(nt - g_prev_nt) / 1024.0) / dt;
     g_prev_dr = dr; g_prev_dw = dw; g_prev_nr = nr; g_prev_nt = nt;
     g_prev_io_ts = now;
-    g_io_init = true;
 }
 
 /* ---- /sys/class/power_supply ---- */
