@@ -149,6 +149,7 @@ extern fn wl_workspace_count() -> i32;
 extern fn wl_workspace_name(idx: i32) -> u64;
 extern fn wl_workspace_state(idx: i32) -> i32;
 extern fn wl_workspace_activate(idx: i32);
+extern fn wl_active_layout_code() -> u64;
 
 // Output management
 extern fn wl_output_head_count() -> i32;
@@ -170,6 +171,7 @@ extern fn sys_first_wday(year: i32, month: i32) -> i32;
 extern fn sys_mem_info(m: SysMem&);
 extern fn sys_cpu_sample(c: SysCpu&);
 extern fn sys_io_sample(io: SysIo&);
+extern fn sys_disk_avail_kb(path: const u8[:]) -> i64;
 extern fn sys_battery_info(b: SysBat&);
 
 // Processes
@@ -263,6 +265,12 @@ extern fn sys_cfg_write_pos(pos: i32);
 extern fn sys_cfg_read_height() -> i32;
 extern fn sys_cfg_write_height(h: i32);
 extern fn sys_cfg_read_font_size() -> i32;
+// Mini mode config. Segment: 0=workspaces 1=ram 2=disk 3=net 4=layout 5=clock.
+// Color field: 0=bg 1=fg 2=ws_bg 3=ws_fg 4=ws_active_bg 5=ws_active_fg.
+extern fn sys_cfg_read_mini_show(segment: i32) -> bool;
+extern fn sys_cfg_read_mini_color(field: i32) -> u32;
+extern fn sys_cfg_read_mini_height() -> i32;
+extern fn sys_cfg_read_mini_font_size() -> i32;
 extern fn sys_cfg_write_font_size(pt: i32);
 
 // Custom themes (~/.config/bar/themes/*.theme)

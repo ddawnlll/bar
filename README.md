@@ -35,6 +35,10 @@ All three modes ship in one `bar` executable (~328 KB unstripped):
   - Battery indicator (shown automatically when `/sys/class/power_supply/BAT*` is present).
   - Clock with interactive monthly calendar popup.
   - Power menu (Lock via `swaylock`, Logout, Suspend, Restart, Shutdown via `org.freedesktop.login1`).
+- **Mini panel (`bar mini`)**
+  - A deliberately tiny alternative panel for people who want a swaybar-style strip, not a desktop shell: 20 px top bar (configurable), workspace numbers on the left, and one right-aligned status line on the right (`RAM … GiB avail | / … avail | Net down … up … | Layout … | date time`).
+  - No launcher, taskbar, tray, popups, D-Bus or audio — it binds only `wayland-client` + `ext-workspace-v1`, loads one mono font, and wakes once per second to re-read `/proc` (zero subprocesses, redraws only when the text changes).
+  - Measured on Void Linux / sway 1.12 (nested headless): RSS 6.6 MiB, **PSS 1.3 MiB**, private dirty 0.7 MiB, and flat under 1 workspace switch/s for 120 s (heap unchanged). Segments and colours are configured with `mini_*` keys in `~/.config/bar/config` (see Configuration); `SIGUSR1` reloads them live.
 - **Activity Monitor (`bar monitor`)**
   - Live CPU and memory history graphs sampled from `/proc/stat` and `/proc/meminfo`.
   - Swap, disk read/write throughput (`/proc/diskstats`), and network RX/TX throughput (`/proc/net/dev`).
@@ -121,6 +125,7 @@ done
 ```sh
 bar            # Start bottom panel (default)
 bar --top      # Start panel anchored to the top edge
+bar mini       # Start the mini panel (top edge by default; --bottom flips it)
 bar monitor    # Open Activity Monitor window
 bar settings   # Open Settings window
 bar --help     # Print usage
@@ -161,6 +166,27 @@ font_size=10
 ```
 
 Set `theme=custom:<name>` to load a custom theme from `~/.config/bar/themes/<name>.theme`. Send `SIGUSR1` (`pkill -USR1 -x bar`) to reload theme, icon, and font settings without restarting.
+
+Mini mode (`bar mini`) ignores the panel theme and reads its own keys (all optional, defaults shown):
+
+```ini
+mini_height=20
+mini_font_size=9
+mini_workspaces=1
+mini_ram=1
+mini_disk=1
+mini_net=1
+mini_layout=1
+mini_clock=1
+mini_bg=323232
+mini_fg=FFFFFF
+mini_ws_bg=7AD8ED
+mini_ws_fg=5C5C5C
+mini_ws_active_bg=285577
+mini_ws_active_fg=FFFFFF
+```
+
+Colours are `RRGGBB` or `RRGGBBAA` hex. `SIGUSR1` reloads colours, segments and font size live; height is fixed at startup.
 
 ## Measured Performance
 

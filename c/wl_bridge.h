@@ -118,6 +118,7 @@ int32_t wl_workspace_count(void);
 uint64_t wl_workspace_name(int32_t idx);
 int32_t wl_workspace_state(int32_t idx);
 void wl_workspace_activate(int32_t idx);
+uint64_t wl_active_layout_code(void); /* short code for the active xkb layout, e.g. "en_us" */
 
 /* Output management (wlr-output-management-unstable-v1) */
 int32_t wl_output_head_count(void);

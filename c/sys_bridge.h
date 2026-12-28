@@ -53,6 +53,7 @@ int32_t sys_first_wday(int32_t year, int32_t month); /* 0=Mon..6=Sun */
 void sys_mem_info(sys_mem_t *m);
 void sys_cpu_sample(sys_cpu_t *c);
 void sys_io_sample(sys_io_t *io);
+int64_t sys_disk_avail_kb(gs_str_t path); /* statvfs free-space (for unprivileged) in KiB, -1 on error */
 void sys_battery_info(sys_bat_t *b);
 
 /* Processes (only used by bar monitor) */
@@ -150,6 +151,12 @@ int32_t sys_cfg_read_height(void);
 void sys_cfg_write_height(int32_t h);
 int32_t sys_cfg_read_font_size(void);
 void sys_cfg_write_font_size(int32_t pt);
+/* Mini mode (~/.config/bar/config mini_* keys). Segment: 0=workspaces 1=ram 2=disk 3=net 4=layout 5=clock */
+bool sys_cfg_read_mini_show(int32_t segment);
+/* Color field: 0=bg 1=fg 2=ws_bg 3=ws_fg 4=ws_active_bg 5=ws_active_fg (RGBA u32) */
+uint32_t sys_cfg_read_mini_color(int32_t field);
+int32_t sys_cfg_read_mini_height(void);
+int32_t sys_cfg_read_mini_font_size(void);
 
 /* Custom themes (~/.config/bar/themes/*.theme) */
 void sys_theme_scan(void);

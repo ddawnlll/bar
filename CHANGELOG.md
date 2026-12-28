@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add `bar mini`: a swaybar-style mini panel (20 px top bar, workspace numbers left, one status line right) that binds only `wayland-client` + `ext-workspace-v1` — no D-Bus, tray, audio, launcher or taskbar. Status (`RAM … avail | / … avail | Net down/up … | Layout … | date time`) is built in-process from `/proc` and `statvfs` with zero subprocesses, refreshing once per second and redrawing only on change. Segments, colours, height and font size are configurable via `mini_*` keys in `~/.config/bar/config` (`SIGUSR1` reloads live). Measured on sway 1.12: RSS 6.6 MiB, PSS 1.3 MiB, heap flat under workspace switching (unlike swaybar, whose heap grows ~48 KiB per workspace-focus event — see swaywm/sway#9572).
+
 ## 0.1.3
 
 - Eliminate periodic audio subprocesses: replace 5-second `wpctl` polling with a zero-dependency PipeWire/PulseAudio native Unix-socket monitor (`EV_AUDIO` in `c/sys_bridge.c` and `c/wl_bridge.c`), dropping idle wakeups by 43% (23 to 13 over 15 s) and child process CPU to 0.

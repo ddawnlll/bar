@@ -659,6 +659,40 @@ static const struct wl_keyboard_listener g_kb_listener = {
     .key = kb_key, .modifiers = kb_modifiers, .repeat_info = kb_repeat,
 };
 
+/* Short code for the currently active xkb layout group. */
+uint64_t wl_active_layout_code(void) {
+    static char buf[32];
+    const char *name = NULL;
+    if (g_xkb_state && g_xkb_keymap) {
+        xkb_layout_index_t n = xkb_keymap_num_layouts(g_xkb_keymap);
+        for (xkb_layout_index_t i = 0; i < n; i++) {
+            if (xkb_state_layout_index_is_active(g_xkb_state, i,
+                    XKB_STATE_LAYOUT_EFFECTIVE) == 1) {
+                name = xkb_keymap_layout_get_name(g_xkb_keymap, i);
+                break;
+            }
+        }
+    }
+    if (!name || !*name) {
+        snprintf(buf, sizeof(buf), "?");
+    } else if (strcmp(name, "English (US)") == 0) {
+        snprintf(buf, sizeof(buf), "en_us");
+    } else if (strcmp(name, "Turkish") == 0) {
+        snprintf(buf, sizeof(buf), "tr_q");
+    } else {
+        /* Fallback: lowercased layout name, trailing " (...)" dropped. */
+        size_t n = 0;
+        for (size_t i = 0; name[i] && n < sizeof(buf) - 1; i++) {
+            char ch = name[i];
+            if (ch == ' ' || ch == '(') break;
+            buf[n++] = (char)tolower((unsigned char)ch);
+        }
+        buf[n] = '\0';
+        if (!*buf) snprintf(buf, sizeof(buf), "?");
+    }
+    return (uint64_t)(uintptr_t)buf;
+}
+
 /* ---- wl_seat ---- */
 static void seat_caps(void *d, struct wl_seat *seat, uint32_t caps) {
     (void)d;

@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <sys/socket.h>
@@ -74,6 +75,15 @@ void sys_mem_info(sys_mem_t *m) {
     m->used_kb = m->total_kb > m->avail_kb ? m->total_kb - m->avail_kb : 0;
     m->swap_used_kb = m->swap_total_kb > swap_free ? m->swap_total_kb - swap_free : 0;
     if (m->total_kb > 0) m->used_pct = (int32_t)((m->used_kb * 100) / m->total_kb);
+}
+
+/* ---- statvfs free disk space ---- */
+int64_t sys_disk_avail_kb(gs_str_t path) {
+    char buf[256];
+    gs_to_cstr(path, buf, sizeof(buf));
+    struct statvfs vfs;
+    if (statvfs(buf, &vfs) != 0) return -1;
+    return (int64_t)vfs.f_bavail * (int64_t)(vfs.f_frsize ? vfs.f_frsize : vfs.f_bsize) / 1024;
 }
 
 /* ---- /proc/stat CPU ---- */
@@ -1483,7 +1493,21 @@ typedef struct {
     int32_t pos;       /* 0=bottom, 1=top */
     int32_t height;    /* 30..44, default 34 */
     int32_t font_size; /* 9..12, default 10 */
+    /* Mini mode (bar mini). Defaults reproduce the thin swaybar look. */
+    int32_t mini_height;     /* 18..32, default 20 */
+    int32_t mini_font_size;  /* 7..12, default 9 */
+    bool mini_show_ws, mini_show_ram, mini_show_disk, mini_show_net, mini_show_layout, mini_show_clock;
+    uint32_t mini_bg, mini_fg, mini_ws_bg, mini_ws_fg, mini_ws_active_bg, mini_ws_active_fg;
 } bar_cfg_t;
+
+static uint32_t mini_color_parse(const char *s, uint32_t dflt) {
+    if (!s || !*s) return dflt;
+    char *end = NULL;
+    unsigned long v = strtoul(s, &end, 16);
+    if (end == s) return dflt;
+    if (end - s >= 8) return (uint32_t)v; /* already RRGGBBAA */
+    return ((uint32_t)v << 8) | 0xFFu;     /* RRGGBB -> RRGGBBFF */
+}
 
 static void bar_cfg_load(bar_cfg_t *c) {
     c->theme_id = 0;
@@ -1492,6 +1516,16 @@ static void bar_cfg_load(bar_cfg_t *c) {
     c->pos = 0;
     c->height = 34;
     c->font_size = 10;
+    c->mini_height = 20;
+    c->mini_font_size = 9;
+    c->mini_show_ws = c->mini_show_ram = c->mini_show_disk = true;
+    c->mini_show_net = c->mini_show_layout = c->mini_show_clock = true;
+    c->mini_bg = 0x323232FFu;
+    c->mini_fg = 0xFFFFFFFFu;
+    c->mini_ws_bg = 0x7AD8EDFFu;
+    c->mini_ws_fg = 0x5C5C5CFFu;
+    c->mini_ws_active_bg = 0x285577FFu;
+    c->mini_ws_active_fg = 0xFFFFFFFFu;
     const char *home = getenv("HOME");
     if (!home) return;
     char path[256];
@@ -1517,6 +1551,36 @@ static void bar_cfg_load(bar_cfg_t *c) {
         } else if (strncmp(line, "font_size=", 10) == 0) {
             int fs = atoi(line + 10);
             if (fs >= 8 && fs <= 14) c->font_size = fs;
+        } else if (strncmp(line, "mini_height=", 12) == 0) {
+            int h = atoi(line + 12);
+            if (h >= 18 && h <= 32) c->mini_height = h;
+        } else if (strncmp(line, "mini_font_size=", 15) == 0) {
+            int fs = atoi(line + 15);
+            if (fs >= 7 && fs <= 12) c->mini_font_size = fs;
+        } else if (strncmp(line, "mini_workspaces=", 16) == 0) {
+            c->mini_show_ws = (atoi(line + 16) != 0);
+        } else if (strncmp(line, "mini_ram=", 9) == 0) {
+            c->mini_show_ram = (atoi(line + 9) != 0);
+        } else if (strncmp(line, "mini_disk=", 10) == 0) {
+            c->mini_show_disk = (atoi(line + 10) != 0);
+        } else if (strncmp(line, "mini_net=", 10) == 0) {
+            c->mini_show_net = (atoi(line + 10) != 0);
+        } else if (strncmp(line, "mini_layout=", 12) == 0) {
+            c->mini_show_layout = (atoi(line + 12) != 0);
+        } else if (strncmp(line, "mini_clock=", 11) == 0) {
+            c->mini_show_clock = (atoi(line + 11) != 0);
+        } else if (strncmp(line, "mini_bg=", 8) == 0) {
+            c->mini_bg = mini_color_parse(line + 8, c->mini_bg);
+        } else if (strncmp(line, "mini_fg=", 8) == 0) {
+            c->mini_fg = mini_color_parse(line + 8, c->mini_fg);
+        } else if (strncmp(line, "mini_ws_bg=", 11) == 0) {
+            c->mini_ws_bg = mini_color_parse(line + 11, c->mini_ws_bg);
+        } else if (strncmp(line, "mini_ws_fg=", 11) == 0) {
+            c->mini_ws_fg = mini_color_parse(line + 11, c->mini_ws_fg);
+        } else if (strncmp(line, "mini_ws_active_bg=", 18) == 0) {
+            c->mini_ws_active_bg = mini_color_parse(line + 18, c->mini_ws_active_bg);
+        } else if (strncmp(line, "mini_ws_active_fg=", 18) == 0) {
+            c->mini_ws_active_fg = mini_color_parse(line + 18, c->mini_ws_active_fg);
         }
     }
     fclose(f);
@@ -1537,6 +1601,14 @@ static void bar_cfg_save(const bar_cfg_t *c) {
         fprintf(f, "position=%s\n", c->pos ? "top" : "bottom");
         fprintf(f, "height=%d\n", c->height);
         fprintf(f, "font_size=%d\n", c->font_size);
+        fprintf(f, "mini_height=%d\n", c->mini_height);
+        fprintf(f, "mini_font_size=%d\n", c->mini_font_size);
+        fprintf(f, "mini_workspaces=%d\nmini_ram=%d\nmini_disk=%d\nmini_net=%d\nmini_layout=%d\nmini_clock=%d\n",
+                c->mini_show_ws ? 1 : 0, c->mini_show_ram ? 1 : 0, c->mini_show_disk ? 1 : 0,
+                c->mini_show_net ? 1 : 0, c->mini_show_layout ? 1 : 0, c->mini_show_clock ? 1 : 0);
+        fprintf(f, "mini_bg=%06X\nmini_fg=%06X\nmini_ws_bg=%06X\nmini_ws_fg=%06X\nmini_ws_active_bg=%06X\nmini_ws_active_fg=%06X\n",
+                c->mini_bg >> 8, c->mini_fg >> 8, c->mini_ws_bg >> 8, c->mini_ws_fg >> 8,
+                c->mini_ws_active_bg >> 8, c->mini_ws_active_fg >> 8);
         fclose(f);
     }
     run_sync("pkill -USR1 -x bar 2>/dev/null || true");
@@ -1560,6 +1632,30 @@ int32_t sys_cfg_read_height(void) { bar_cfg_t c; bar_cfg_load(&c); return c.heig
 void sys_cfg_write_height(int32_t h) { bar_cfg_t c; bar_cfg_load(&c); c.height = h; bar_cfg_save(&c); }
 int32_t sys_cfg_read_font_size(void) { bar_cfg_t c; bar_cfg_load(&c); return c.font_size; }
 void sys_cfg_write_font_size(int32_t pt) { bar_cfg_t c; bar_cfg_load(&c); c.font_size = pt; bar_cfg_save(&c); }
+bool sys_cfg_read_mini_show(int32_t segment) {
+    bar_cfg_t c; bar_cfg_load(&c);
+    switch (segment) {
+        case 0: return c.mini_show_ws;
+        case 1: return c.mini_show_ram;
+        case 2: return c.mini_show_disk;
+        case 3: return c.mini_show_net;
+        case 4: return c.mini_show_layout;
+        default: return c.mini_show_clock;
+    }
+}
+uint32_t sys_cfg_read_mini_color(int32_t field) {
+    bar_cfg_t c; bar_cfg_load(&c);
+    switch (field) {
+        case 0: return c.mini_bg;
+        case 1: return c.mini_fg;
+        case 2: return c.mini_ws_bg;
+        case 3: return c.mini_ws_fg;
+        case 4: return c.mini_ws_active_bg;
+        default: return c.mini_ws_active_fg;
+    }
+}
+int32_t sys_cfg_read_mini_height(void) { bar_cfg_t c; bar_cfg_load(&c); return c.mini_height; }
+int32_t sys_cfg_read_mini_font_size(void) { bar_cfg_t c; bar_cfg_load(&c); return c.mini_font_size; }
 
 /* ---- Custom Themes (~/.config/bar/themes/*.theme) ---- */
 #define MAX_CTHEMES 24
